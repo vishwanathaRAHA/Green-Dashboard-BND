@@ -1497,7 +1497,8 @@ function validateClientSheet_(sheetId, ss, claims, colMap, configSheet) {
   visible.forEach(p => {
     if (!(p.lives > 0)) return;
     if (dist[p.policyNumber] !== undefined && dist[p.policyNumber] !== p.lives) warnings.push('"' + p.policyNumber + '": Lives Distribution adds up to ' + dist[p.policyNumber] + ' but Policies says ' + p.lives + '.');
-    if (member[p.policyNumber] !== undefined && member[p.policyNumber] !== p.lives) warnings.push('"' + p.policyNumber + '": Member Data adds up to ' + member[p.policyNumber] + ' lives but Policies says ' + p.lives + '.');
+    // Sum-insured brackets may cover only some members, so only flag the impossible case (more than the policy has)
+    if (member[p.policyNumber] !== undefined && member[p.policyNumber] > p.lives) warnings.push('"' + p.policyNumber + '": Member Data (sum insured) lists ' + member[p.policyNumber] + ' lives, more than the ' + p.lives + ' lives on the Policies tab.');
   });
 
   const gen = getConfigValue_(configSheet, 'Generation Date');

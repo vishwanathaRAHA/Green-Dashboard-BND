@@ -51,6 +51,11 @@
         .policy-subsection .wallet-bracket-row .remove-bracket:hover { background: #fee2e2; }
         .add-bracket-btn { border: 1px dashed #8b5cf6; background: white; color: #8b5cf6; padding: 6px 12px; border-radius: 6px; width: 100%; cursor: pointer; font-size: 12px; font-weight: 600; margin-top: 6px; }
         .add-bracket-btn:hover { background: #f5f3ff; }
+        .sum-line { font-size: 12px; font-weight: 700; margin-top: 8px; padding: 7px 10px; border-radius: 6px; background: #f1f5f9; color: #334155; }
+        .sum-line small { font-weight: 600; opacity: .85; }
+        .sum-line.ok { background: #d1fae5; color: #065f46; }
+        .sum-line.warn { background: #fef3c7; color: #92400e; }
+        .sum-line.bad { background: #fee2e2; color: #991b1b; }
         .lives-relation-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
         .lives-relation-grid .relation-field { display: flex; flex-direction: column; }
         .lives-relation-grid .relation-field label { font-size: 10px; font-weight: 700; color: #4d6b4d; text-transform: uppercase; margin-bottom: 3px; }
@@ -568,6 +573,7 @@
                     <button type="button" class="add-bracket-btn" onclick="addWalletBracket(this)">
                         <i class="fas fa-plus me-1"></i> Add Another Bracket
                     </button>
+                    <div class="sum-line walletSum"></div>
                 </div>
 
                 <!-- Lives Distribution subsection -->
@@ -583,12 +589,61 @@
                         <div class="relation-field"><label>Father-in-law</label><input type="number" class="relationFatherInLawInput" value="0" min="0"></div>
                         <div class="relation-field"><label>Mother-in-law</label><input type="number" class="relationMotherInLawInput" value="0" min="0"></div>
                     </div>
+                    <div class="sum-line relationSum"></div>
                 </div>
             `;
             policiesContainer.appendChild(block);
             if (period === 'Previous') block.querySelector('.policyPeriodInput').value = 'Previous';
             applyPeriodToBlock(block);
+            updateBlockTotals(block);
         }
+
+        // ============ RUNNING TOTALS (sum insured brackets + lives by relation) ============
+        function fmtINR(n) { return '₹' + Math.round(n).toLocaleString('en-IN'); }
+
+        function updateBlockTotals(block) {
+            if (!block) return;
+            const num = sel => parseInt(block.querySelector(sel).value) || 0;
+            const policyLives = num('.policyLivesInput');
+
+            // Sum insured / wallet brackets
+            let bracketLives = 0, totalCover = 0;
+            block.querySelectorAll('.wallet-bracket-row').forEach(row => {
+                const si = parseFloat(row.querySelector('.walletSIInput').value) || 0;
+                const lv = parseInt(row.querySelector('.walletLivesInput').value) || 0;
+                bracketLives += lv; totalCover += si * lv;
+            });
+            const wEl = block.querySelector('.walletSum');
+            if (wEl) {
+                const selfCount = num('.relationSelfInput');
+                let cls = '', note = '';
+                if (policyLives > 0 && bracketLives > policyLives) { cls = 'bad'; note = ' — more than the policy\'s ' + policyLives.toLocaleString('en-IN') + ' lives'; }
+                else if (bracketLives > 0) { cls = 'ok'; }
+                wEl.className = 'sum-line walletSum ' + cls;
+                wEl.innerHTML = 'Total in brackets: <b>' + bracketLives.toLocaleString('en-IN') + '</b> employees' +
+                    ' · Total sum insured: <b>' + fmtINR(totalCover) + '</b>' + note +
+                    (selfCount > 0 && bracketLives > 0 && selfCount !== bracketLives ? '<br><small>Employees in Lives Distribution: ' + selfCount.toLocaleString('en-IN') + '</small>' : '');
+            }
+
+            // Lives distribution
+            const rel = ['.relationSelfInput', '.relationSpouseInput', '.relationSonInput', '.relationDaughterInput',
+                         '.relationFatherInput', '.relationMotherInput', '.relationFatherInLawInput', '.relationMotherInLawInput']
+                         .reduce((s, sel) => s + num(sel), 0);
+            const rEl = block.querySelector('.relationSum');
+            if (rEl) {
+                let cls = '', txt = 'Total lives: <b>' + rel.toLocaleString('en-IN') + '</b>';
+                if (policyLives > 0 && rel > 0) {
+                    if (rel === policyLives) { cls = 'ok'; txt += ' ✓ matches Lives (' + policyLives.toLocaleString('en-IN') + ')'; }
+                    else { cls = 'warn'; txt += ' — Lives field says ' + policyLives.toLocaleString('en-IN') + ' (' + (rel > policyLives ? (rel - policyLives) + ' more' : (policyLives - rel) + ' fewer') + ')'; }
+                }
+                rEl.className = 'sum-line relationSum ' + cls;
+                rEl.innerHTML = txt;
+            }
+        }
+
+        policiesContainer.addEventListener('input', function(e) {
+            updateBlockTotals(e.target.closest('.policy-block'));
+        });
         
         function removePolicyBlock(el) {
             const block = el.closest('.policy-block');
@@ -617,10 +672,12 @@
         function removeBracketRow(el) {
             const row = el.closest('.wallet-bracket-row');
             const container = row.parentElement;
+            const block = row.closest('.policy-block');
             if (container.children.length > 1) row.remove();
             else {
                 row.querySelectorAll('input').forEach(i => i.value = '');
             }
+            updateBlockTotals(block);
         }
         
         function getPoliciesData() {
