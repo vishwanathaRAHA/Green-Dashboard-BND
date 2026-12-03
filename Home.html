@@ -55,6 +55,13 @@
         .status-badge.inactive { background: #fee2e2; color: #991b1b; }
         .status-switch { margin: 0 10px 0 0; cursor: pointer; }
         .dash-controls { display: none; }
+        .refresh-note { font-size: 11px; margin-top: 2px; }
+        .refresh-note .ok { color: #059669; } .refresh-note .same { color: #64748b; }
+        .refresh-note a { color: #b45309; font-weight: 700; cursor: pointer; text-decoration: none; }
+        .refresh-btn { margin-right: 8px; }
+        .report-client { border-left: 4px solid #94a3b8; padding: 8px 12px; margin-bottom: 10px; background: #f8fafc; border-radius: 6px; }
+        .report-client.has-error { border-left-color: #ef4444; } .report-client.has-warn { border-left-color: #f59e0b; } .report-client.is-ok { border-left-color: #10b981; }
+        .report-client ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
     </style>
 </head>
 <body>
@@ -113,6 +120,18 @@
                             </div>
                             <small class="text-muted d-block" id="dashCounts"></small>
                             <small class="d-block mt-1" id="dashRole"></small>
+                            <div id="refreshBar" class="mt-2" style="display:none;">
+                                <div class="d-flex flex-wrap align-items-center gap-2">
+                                    <button class="btn btn-sm btn-success" id="refreshAllBtn" title="Refreshes only the client sheets that were edited since their last refresh">
+                                        <i class="fas fa-sync-alt me-1"></i>Refresh updated sheets
+                                    </button>
+                                    <a href="#" id="refreshForceLink" class="small text-muted">force refresh all</a>
+                                    <button class="btn btn-sm btn-outline-secondary" id="refreshCancelBtn" style="display:none;">Stop</button>
+                                    <a href="#" id="refreshReportLink" class="small" style="display:none;">View report</a>
+                                </div>
+                                <div class="progress mt-2" id="refreshProgress" style="height:8px; display:none;"><div class="progress-bar bg-success" style="width:0%"></div></div>
+                                <small class="text-muted d-block mt-1" id="refreshStatus"></small>
+                            </div>
                         </div>
                         <div id="dashboardList" class="mb-4">
                             <div class="text-center">
@@ -150,6 +169,17 @@
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Refresh report -->
+        <div class="modal fade" id="refreshReportModal" tabindex="-1">
+            <div class="modal-dialog modal-lg modal-dialog-scrollable">
+                <div class="modal-content">
+                    <div class="modal-header"><h5 class="modal-title"><i class="fas fa-clipboard-check me-2"></i>Refresh report</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                    <div class="modal-body" id="refreshReportBody"></div>
                 </div>
             </div>
         </div>
@@ -253,6 +283,7 @@
                 return;
             }
 
+            document.getElementById('refreshBar').style.display = perms.canToggle ? 'block' : 'none';
             const roleEl = document.getElementById('dashRole');
             if (perms.canDelete) roleEl.innerHTML = '<span class="text-success"><i class="fas fa-user-shield me-1"></i>' + escapeHtml(perms.email) + ' · Owner (can delete)</span>';
             else if (perms.canToggle) roleEl.innerHTML = '<span class="text-primary"><i class="fas fa-user-edit me-1"></i>' + escapeHtml(perms.email) + ' · can activate / deactivate</span>';
@@ -286,9 +317,11 @@
                                     ${formattedDate ? '<i class="far fa-calendar me-1"></i>' + formattedDate : ''}
                                     <span class="client-id ms-2">(${escapeHtml(d.clientId || '')})</span>
                                 </small>
+                                ${refreshNote(d.clientId)}
                             </div>
                         </div>
                         <div class="ms-2 d-flex align-items-center flex-shrink-0">
+                            ${perms.canToggle ? refreshBtn(d.clientId) : ''}
                             ${perms.canToggle ? `<div class="form-check form-switch status-switch" title="${isActive ? 'Deactivate' : 'Activate'} dashboard">
                                 <input class="form-check-input" type="checkbox" role="switch" data-action="toggle" data-client="${attr(d.clientId)}" ${isActive ? 'checked' : ''}>
                             </div>` : ''}
@@ -312,6 +345,130 @@
             listEl.innerHTML = html;
             const sc = listEl.querySelector('.dash-scroll');
             if (sc) sc.scrollTop = prevScroll;
+        }
+
+        // ============ REFRESH (after you edit a client's Google Sheet) ============
+        const refreshResults = {};
+        const refreshing = new Set();
+        let bulkRunning = false, bulkCancel = false;
+        const CHUNK = 3;
+
+        function refreshBtn(clientId) {
+            const busy = refreshing.has(clientId);
+            return `<button data-action="refresh" data-client="${attr(clientId)}" class="btn btn-sm btn-outline-success refresh-btn" title="Refresh from Google Sheet" ${busy || bulkRunning ? 'disabled' : ''}>
+                <i class="fas fa-sync-alt ${busy ? 'fa-spin' : ''}"></i></button>`;
+        }
+
+        function refreshNote(clientId) {
+            if (refreshing.has(clientId)) return '<div class="refresh-note same">Refreshing…</div>';
+            const r = refreshResults[clientId];
+            if (!r) return '';
+            if (r.status === 'unchanged') return '<div class="refresh-note same"><i class="fas fa-check me-1"></i>No changes since last refresh</div>';
+            if (r.status === 'deferred') return '<div class="refresh-note same">Waiting…</div>';
+            const issues = (r.errors || []).length + (r.warnings || []).length;
+            let txt = r.status === 'error' ? '<span style="color:#dc2626">Refresh failed</span>'
+                : '<span class="ok"><i class="fas fa-check-circle me-1"></i>Refreshed' + (r.newCount ? ' · ' + r.newCount + ' new disease' + (r.newCount > 1 ? 's' : '') : '') + '</span>';
+            if (issues) txt += ' · <a data-action="report" data-client="' + attr(clientId) + '">⚠ ' + issues + ' to check</a>';
+            return '<div class="refresh-note">' + txt + '</div>';
+        }
+
+        function callRefresh(ids, force) {
+            return new Promise((resolve, reject) => {
+                google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).refreshClients(ids, force);
+            });
+        }
+
+        function clientLabel(id) {
+            const d = allDashboards.find(x => x.clientId === id);
+            return d ? (d.clientName || d.clientId) : id;
+        }
+
+        function buildReport(ids) {
+            let html = '', shown = 0;
+            ids.forEach(id => {
+                const r = refreshResults[id];
+                if (!r || r.status === 'unchanged' || r.status === 'deferred') return;
+                shown++;
+                const hasErr = (r.errors || []).length, hasWarn = (r.warnings || []).length;
+                html += `<div class="report-client ${hasErr ? 'has-error' : (hasWarn ? 'has-warn' : 'is-ok')}">
+                    <strong>${escapeHtml(clientLabel(id))}</strong>
+                    <span class="text-muted small"> · ${r.claims || 0} claims${r.newCount ? ' · ' + r.newCount + ' new disease' + (r.newCount > 1 ? 's' : '') + ' added' : ''}</span>
+                    <ul>
+                        ${(r.errors || []).map(e => '<li style="color:#b91c1c">❌ ' + escapeHtml(e) + '</li>').join('')}
+                        ${(r.warnings || []).map(w => '<li style="color:#92400e">⚠️ ' + escapeHtml(w) + '</li>').join('')}
+                        ${(!hasErr && !hasWarn) ? '<li style="color:#047857">✅ All checks passed</li>' : ''}
+                        ${(r.newDiseases || []).length ? '<li class="text-muted">New: ' + r.newDiseases.map(escapeHtml).join(', ') + (r.newCount > r.newDiseases.length ? '…' : '') + '</li>' : ''}
+                    </ul></div>`;
+            });
+            return shown ? html : '<p class="text-muted mb-0">Nothing to report.</p>';
+        }
+
+        let lastReportIds = [];
+        function showReport(ids) {
+            lastReportIds = ids;
+            document.getElementById('refreshReportBody').innerHTML = buildReport(ids);
+            if (window.bootstrap) bootstrap.Modal.getOrCreateInstance(document.getElementById('refreshReportModal')).show();
+        }
+
+        async function refreshOne(clientId) {
+            if (refreshing.has(clientId) || bulkRunning) return;
+            refreshing.add(clientId); drawDashboards();
+            try {
+                const res = await callRefresh([clientId], true);
+                if (!res || !res.success) throw new Error(res && res.error ? res.error : 'Unknown error');
+                refreshResults[clientId] = res.results[0];
+            } catch (e) {
+                refreshResults[clientId] = { clientId: clientId, status: 'error', errors: ['Could not refresh: ' + e.message], warnings: [] };
+            }
+            refreshing.delete(clientId); drawDashboards();
+            const r = refreshResults[clientId];
+            if (r.status === 'error' || (r.errors || []).length || (r.warnings || []).length) showReport([clientId]);
+        }
+
+        async function refreshAll(force) {
+            if (bulkRunning) return;
+            const targets = allDashboards.filter(d => (d.status || 'Active') === 'Active').map(d => d.clientId);
+            if (!targets.length) return;
+            if (force && !confirm('Force refresh all ' + targets.length + ' active clients?\n\nThis re-applies the current wellness rules to every disease and can take a few minutes.')) return;
+            bulkRunning = true; bulkCancel = false;
+            const bar = document.getElementById('refreshProgress'), fill = bar.firstElementChild;
+            const status = document.getElementById('refreshStatus');
+            const btn = document.getElementById('refreshAllBtn');
+            btn.disabled = true; document.getElementById('refreshCancelBtn').style.display = 'inline-block';
+            document.getElementById('refreshReportLink').style.display = 'none';
+            bar.style.display = 'flex'; fill.style.width = '0%';
+            const queue = targets.slice(); let done = 0, retries = 0;
+            const tally = { updated: 0, unchanged: 0, error: 0 };
+            drawDashboards();
+            try {
+                while (queue.length && !bulkCancel) {
+                    const chunk = queue.splice(0, CHUNK);
+                    status.textContent = 'Checking ' + (done + 1) + '–' + Math.min(done + chunk.length, targets.length) + ' of ' + targets.length + '…';
+                    let res;
+                    try { res = await callRefresh(chunk, force); }
+                    catch (e) { res = { success: false, error: e.message }; }
+                    if (!res || !res.success) {
+                        chunk.forEach(id => { refreshResults[id] = { clientId: id, status: 'error', errors: ['Could not refresh: ' + (res && res.error ? res.error : 'Unknown error')], warnings: [] }; tally.error++; done++; });
+                    } else {
+                        res.results.forEach(r => {
+                            if (r.status === 'deferred' && retries < 50) { queue.push(r.clientId); retries++; return; }
+                            refreshResults[r.clientId] = r; done++;
+                            if (r.status === 'unchanged') tally.unchanged++; else if (r.status === 'error') tally.error++; else tally.updated++;
+                        });
+                    }
+                    fill.style.width = Math.round(done / targets.length * 100) + '%';
+                    drawDashboards();
+                }
+            } finally {
+                bulkRunning = false;
+                btn.disabled = false; document.getElementById('refreshCancelBtn').style.display = 'none';
+                setTimeout(() => { bar.style.display = 'none'; }, 1200);
+                status.textContent = (bulkCancel ? 'Stopped. ' : 'Done. ') + tally.updated + ' refreshed, ' + tally.unchanged + ' unchanged' + (tally.error ? ', ' + tally.error + ' failed' : '') + '.';
+                const issueIds = Object.keys(refreshResults).filter(id => { const r = refreshResults[id]; return r && r.status !== 'unchanged' && r.status !== 'deferred' && (r.status === 'error' || (r.errors || []).length || (r.warnings || []).length || r.newCount); });
+                lastReportIds = issueIds;
+                if (issueIds.length) { const l = document.getElementById('refreshReportLink'); l.style.display = 'inline'; l.textContent = 'View report (' + issueIds.length + ')'; }
+                drawDashboards();
+            }
         }
 
         function setStatus(clientId, checkbox) {
@@ -389,6 +546,8 @@
                 if (!el) return;
                 const action = el.getAttribute('data-action');
                 if (action === 'delete') deleteDashboardHandler(el.getAttribute('data-id'));
+                else if (action === 'refresh') refreshOne(el.getAttribute('data-client'));
+                else if (action === 'report') showReport([el.getAttribute('data-client')]);
                 else if (action === 'more') { visibleCount += PAGE_STEP; drawDashboards(); }
             });
             listEl.addEventListener('change', function(e) {
@@ -399,6 +558,10 @@
                 clearTimeout(searchTimer);
                 searchTimer = setTimeout(function() { visibleCount = PAGE_STEP; drawDashboards(); }, 150);
             });
+            document.getElementById('refreshAllBtn').addEventListener('click', function() { refreshAll(false); });
+            document.getElementById('refreshForceLink').addEventListener('click', function(e) { e.preventDefault(); refreshAll(true); });
+            document.getElementById('refreshCancelBtn').addEventListener('click', function() { bulkCancel = true; });
+            document.getElementById('refreshReportLink').addEventListener('click', function(e) { e.preventDefault(); showReport(lastReportIds); });
             document.getElementById('dashFilter').addEventListener('change', function() { visibleCount = PAGE_STEP; drawDashboards(); });
             
             // Add click animation to cards

@@ -633,15 +633,21 @@ function extractUniqueICDs(claimsData, columnMapping) {
 
 // ============ LOOKUP ICD ============
 
+let _masterDictRows = null;   // reset on every execution; avoids re-opening the dictionary sheet for each disease
+function getMasterDictionaryRows_() {
+  if (_masterDictRows) return _masterDictRows;
+  const sh = getMasterDictionarySheet().getSheetByName('Dictionary');
+  _masterDictRows = sh ? sh.getDataRange().getValues() : [];
+  return _masterDictRows;
+}
+
 function lookupICD(icd) {
   const key = String(icd).trim();
   const lowerKey = key.toLowerCase();
 
   try {
-    const masterSheet = getMasterDictionarySheet();
-    const dataSheet = masterSheet.getSheetByName('Dictionary');
-    if (dataSheet) {
-      const data = dataSheet.getDataRange().getValues();
+    {
+      const data = getMasterDictionaryRows_();
       for (let i = 1; i < data.length; i++) {
         if (String(data[i][0]).trim().toLowerCase() === lowerKey) {
           // Column layout: ICD | Prevent | Manage | Bucket | Source | Flagged | OrganSystem
@@ -1235,7 +1241,17 @@ function handleGoogleSheetDashboard(clientId) {
     }
 
     const dashboardData = readGoogleSheetData(sheetId, clientId);
-    const preventionContent = readPreventionContent(sheetId);
+    let preventionContent = readPreventionContent(sheetId);
+    try {
+      // Safety net: diseases that appeared after the last refresh get their prevention text now
+      const have = {};
+      Object.keys(preventionContent).forEach(k => { have[k.trim().toLowerCase()] = true; });
+      const missing = extractUniqueICDs(dashboardData.data, dashboardData.columnMapping).filter(i => !have[i.toLowerCase()]);
+      if (missing.length > 0 && missing.length <= AUTO_ICD_ON_VIEW_LIMIT) {
+        generatePreventionContentForClient(sheetId, missing);
+        preventionContent = readPreventionContent(sheetId);
+      }
+    } catch (e) { console.log('Auto prevention content skipped:', e); }
     const wellnessCalendar = readWellnessCalendar(sheetId);
     const policies = readPolicies(sheetId);
     const perPolicyMember = readPerPolicyMemberData(sheetId);
@@ -1416,6 +1432,149 @@ function removeClientFromMapping(clientId) {
     }
     return true;
   } catch (error) { return false; }
+}
+
+// ============ REFRESH FROM SHEET (monthly updates, driven from the Home page) ============
+const REFRESH_TOLERANCE_MS = 120000;           // edits within 2 min of a refresh are treated as "our own" stamp
+const REFRESH_TIME_BUDGET_MS = 4 * 60 * 1000;  // stay well under Apps Script's 6 minute limit
+const AUTO_ICD_ON_VIEW_LIMIT = 15;
+
+function getConfigValue_(configSheet, key) {
+  if (!configSheet) return '';
+  const rows = configSheet.getDataRange().getValues();
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]).toLowerCase().trim() === key.toLowerCase()) return rows[i][1];
+  }
+  return '';
+}
+
+function setConfigValue_(configSheet, key, value) {
+  const rows = configSheet.getDataRange().getValues();
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]).toLowerCase().trim() === key.toLowerCase()) { configSheet.getRange(i + 1, 2).setValue(value); return; }
+  }
+  configSheet.appendRow([key, value]);
+}
+
+// Looks for the mistakes that break a dashboard when sheets are edited by hand
+function validateClientSheet_(sheetId, ss, claims, colMap, configSheet) {
+  const errors = [], warnings = [];
+  const policies = ss.getSheetByName('Policies') ? readPolicies(sheetId) : [];
+  if (!ss.getSheetByName('Policies')) warnings.push('Policies tab is missing.');
+
+  const seen = {};
+  policies.forEach(p => {
+    const k = String(p.policyNumber).trim();
+    if (k && seen[k]) errors.push('Policy Number "' + k + '" appears more than once on the Policies tab.');
+    seen[k] = true;
+  });
+  const visible = policies.filter(p => (p.visibility || 'Active').toLowerCase() !== 'hidden');
+  const current = visible.filter(p => p.period !== 'Previous');
+  const previous = visible.filter(p => p.period === 'Previous');
+  if (previous.length && !current.length) errors.push('There is a Previous policy but no Current policy on the Policies tab.');
+  current.forEach(p => { if (!(p.premium > 0)) warnings.push('Policy "' + p.policyNumber + '" has no Premium.'); });
+  previous.forEach(p => {
+    const s = new Date(p.startDate), e = new Date(p.endDate);
+    if (!p.startDate || !p.endDate || isNaN(s.getTime()) || isNaN(e.getTime())) warnings.push('Previous policy "' + p.policyNumber + '" needs valid Start and End dates.');
+    else if (e < s) errors.push('Previous policy "' + p.policyNumber + '": End Date is before Start Date.');
+  });
+
+  const pnField = colMap['policyNumber'];
+  if (previous.length && !pnField) errors.push('Claims Data has no "Policy Number" column, so claims cannot be split between policy periods.');
+  if (pnField && claims.length && policies.length) {
+    const known = {};
+    policies.forEach(p => { known[String(p.policyNumber).trim()] = true; });
+    const unknown = {};
+    claims.forEach(r => { const pn = String(r[pnField] || '').trim(); if (pn && pn !== 'PRIMARY' && !known[pn]) unknown[pn] = true; });
+    const list = Object.keys(unknown);
+    if (list.length) warnings.push('Claims use Policy Numbers that are not on the Policies tab: ' + list.slice(0, 5).join(', ') + (list.length > 5 ? '…' : '') + ' (these claims will be left out).');
+  }
+
+  // Lives must agree between the three tabs
+  const sumBy = (rows, field) => { const m = {}; rows.forEach(r => { m[r.policyNumber] = (m[r.policyNumber] || 0) + (r[field] || 0); }); return m; };
+  const dist = sumBy(readPerPolicyLivesDistribution(sheetId), 'count');
+  const member = sumBy(readPerPolicyMemberData(sheetId), 'lives');
+  visible.forEach(p => {
+    if (!(p.lives > 0)) return;
+    if (dist[p.policyNumber] !== undefined && dist[p.policyNumber] !== p.lives) warnings.push('"' + p.policyNumber + '": Lives Distribution adds up to ' + dist[p.policyNumber] + ' but Policies says ' + p.lives + '.');
+    if (member[p.policyNumber] !== undefined && member[p.policyNumber] !== p.lives) warnings.push('"' + p.policyNumber + '": Member Data adds up to ' + member[p.policyNumber] + ' lives but Policies says ' + p.lives + '.');
+  });
+
+  const gen = getConfigValue_(configSheet, 'Generation Date');
+  const gd = gen ? new Date(gen) : null;
+  if (!gen) warnings.push('Config → Generation Date is empty.');
+  else if (gd && !isNaN(gd.getTime()) && (Date.now() - gd.getTime()) > 20 * 86400000) {
+    warnings.push('Config → Generation Date is ' + Math.floor((Date.now() - gd.getTime()) / 86400000) + ' days old. Update it to the "data as on" date so quarters and projections are right.');
+  }
+  return { errors: errors, warnings: warnings };
+}
+
+function refreshClientSheet_(clientId, sheetId, force) {
+  const out = { clientId: clientId, status: 'updated', claims: 0, newCount: 0, newDiseases: [], warnings: [], errors: [] };
+  const ss = SpreadsheetApp.openById(sheetId);
+  const configSheet = ss.getSheetByName('Config');
+
+  if (!force) {
+    const last = getConfigValue_(configSheet, 'Last Refreshed');
+    if (last) {
+      const lastMs = new Date(last).getTime();
+      const modMs = DriveApp.getFileById(sheetId).getLastUpdated().getTime();
+      if (!isNaN(lastMs) && modMs - lastMs < REFRESH_TOLERANCE_MS) { out.status = 'unchanged'; return out; }
+    }
+  }
+
+  const claimsSheet = ss.getSheetByName('Claims Data');
+  if (!claimsSheet) { out.status = 'error'; out.errors.push('Claims Data tab not found.'); return out; }
+  const data = claimsSheet.getDataRange().getValues();
+  const colMap = autoMapGoogleSheetColumns(data[0] || []);
+  const claims = data.length > 1 ? parseSheetData(data, data[0]) : [];
+  out.claims = claims.length;
+  if (claims.length && !colMap['disease']) out.warnings.push('No disease / ICD column recognised in Claims Data, so the wellness hub cannot be built.');
+
+  const uniqueICDs = extractUniqueICDs(claims, colMap);
+  const existing = {};
+  Object.keys(readPreventionContent(sheetId)).forEach(k => { existing[k.trim().toLowerCase()] = true; });
+  const fresh = uniqueICDs.filter(i => !existing[i.toLowerCase()]);
+  out.newCount = fresh.length;
+  out.newDiseases = fresh.slice(0, 8);
+  const toProcess = force ? uniqueICDs : fresh;   // normal: only new diseases; force: re-apply today's rules to every disease
+  if (toProcess.length) generatePreventionContentForClient(sheetId, toProcess);
+
+  const v = validateClientSheet_(sheetId, ss, claims, colMap, configSheet);
+  out.errors = out.errors.concat(v.errors);
+  out.warnings = out.warnings.concat(v.warnings);
+
+  if (configSheet) {
+    const now = new Date().toISOString();
+    setConfigValue_(configSheet, 'Last Updated', now);
+    setConfigValue_(configSheet, 'Last Refreshed', now);
+    SpreadsheetApp.flush();
+  } else {
+    out.warnings.push('Config tab is missing.');
+  }
+  return out;
+}
+
+// Called from the Home page for one client or a batch of clients
+function refreshClients(clientIds, force) {
+  try {
+    const ss = getMappingSpreadsheet_();
+    if (!getPermissions_(ss).canToggle) return { success: false, error: 'You do not have permission to refresh dashboards.' };
+    let map = {};
+    try { map = JSON.parse(PropertiesService.getScriptProperties().getProperty('client_mapping') || '{}'); } catch (e) {}
+    const start = Date.now();
+    const results = [];
+    (clientIds || []).forEach(clientId => {
+      if (Date.now() - start > REFRESH_TIME_BUDGET_MS) { results.push({ clientId: clientId, status: 'deferred' }); return; }
+      const sheetId = map[clientId];
+      if (!sheetId) { results.push({ clientId: clientId, status: 'error', errors: ['Client sheet not found.'], warnings: [] }); return; }
+      try { results.push(refreshClientSheet_(clientId, sheetId, !!force)); }
+      catch (error) { results.push({ clientId: clientId, status: 'error', errors: ['Could not refresh: ' + error.message], warnings: [] }); }
+    });
+    return { success: true, results: results };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
 }
 
 // ============ CLIENT STATUS (Active / Inactive) ============
