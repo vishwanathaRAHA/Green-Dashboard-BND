@@ -706,52 +706,57 @@ function classifyICDToBucket(icd) {
 // ============ DETECT NEW ICDs ============
 
 function detectNewICDs(uniqueICDs) {
+  // Adds diseases that are missing from the master dictionary (flagged NEW) and returns them.
+  // Locked so two simultaneous refreshes / dashboard opens cannot add the same disease twice.
   const newOnes = [];
-  let masterKeys = new Set();
-
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try { locked = lock.tryLock(15000); } catch (e) {}
   try {
-    const masterSheet = getMasterDictionarySheet();
-    const dataSheet = masterSheet.getSheetByName('Dictionary');
-    if (dataSheet) {
-      const data = dataSheet.getDataRange().getValues();
+    _masterDictRows = null;   // always read the current dictionary
+    const masterKeys = new Set();
+    try {
+      const data = getMasterDictionaryRows_();
       for (let i = 1; i < data.length; i++) {
         if (data[i][0]) masterKeys.add(String(data[i][0]).trim().toLowerCase());
       }
-    }
-  } catch (e) {
-    console.log('detectNewICDs master read error:', e);
-  }
-
-  const baseKeys = new Set(Object.keys(ICD_DICTIONARY).map(k => k.toLowerCase()));
-
-  uniqueICDs.forEach(icd => {
-    const key = String(icd).trim().toLowerCase();
-    if (!masterKeys.has(key) && !baseKeys.has(key)) newOnes.push(icd);
-  });
-
-  if (newOnes.length > 0) {
-    try {
-      const masterSheet = getMasterDictionarySheet();
-      const dataSheet = masterSheet.getSheetByName('Dictionary');
-      const rows = newOnes.map(icd => {
-        const organSystem = classifyICDToOrganSystem(icd);
-        // Column layout: ICD | Prevent | Manage | Bucket | Source | Flagged | OrganSystem
-        return [
-          icd,
-          'General wellness guidance — consult your health team for tailored recommendations.',
-          'Consult your healthcare provider for appropriate management of this condition.',
-          'Other',
-          'Auto',
-          'NEW',
-          organSystem
-        ];
-      });
-      dataSheet.getRange(dataSheet.getLastRow() + 1, 1, rows.length, 7).setValues(rows);
     } catch (e) {
-      console.log('Failed to append new ICDs:', e);
+      console.log('detectNewICDs master read error:', e);
     }
-  }
 
+    const baseKeys = new Set(Object.keys(ICD_DICTIONARY).map(k => k.toLowerCase()));
+    const queued = new Set();
+    uniqueICDs.forEach(icd => {
+      const key = String(icd).trim().toLowerCase();
+      if (!key || queued.has(key)) return;
+      if (!masterKeys.has(key) && !baseKeys.has(key)) { newOnes.push(icd); queued.add(key); }
+    });
+
+    if (newOnes.length > 0) {
+      try {
+        const dataSheet = getMasterDictionarySheet().getSheetByName('Dictionary');
+        const rows = newOnes.map(icd => {
+          const organSystem = classifyICDToOrganSystem(icd);
+          // Column layout: ICD | Prevent | Manage | Bucket | Source | Flagged | OrganSystem
+          return [
+            icd,
+            'General wellness guidance — consult your health team for tailored recommendations.',
+            'Consult your healthcare provider for appropriate management of this condition.',
+            'Other',
+            'Auto',
+            'NEW',
+            organSystem
+          ];
+        });
+        dataSheet.getRange(dataSheet.getLastRow() + 1, 1, rows.length, 7).setValues(rows);
+        _masterDictRows = null;   // so lookups in this run see the new rows
+      } catch (e) {
+        console.log('Failed to append new ICDs:', e);
+      }
+    }
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (e) {} }
+  }
   return newOnes;
 }
 
@@ -1248,6 +1253,7 @@ function handleGoogleSheetDashboard(clientId) {
       Object.keys(preventionContent).forEach(k => { have[k.trim().toLowerCase()] = true; });
       const missing = extractUniqueICDs(dashboardData.data, dashboardData.columnMapping).filter(i => !have[i.toLowerCase()]);
       if (missing.length > 0 && missing.length <= AUTO_ICD_ON_VIEW_LIMIT) {
+        detectNewICDs(missing);   // also add them to the master dictionary (flagged NEW)
         generatePreventionContentForClient(sheetId, missing);
         preventionContent = readPreventionContent(sheetId);
       }
@@ -1511,7 +1517,7 @@ function validateClientSheet_(sheetId, ss, claims, colMap, configSheet) {
 }
 
 function refreshClientSheet_(clientId, sheetId, force) {
-  const out = { clientId: clientId, status: 'updated', claims: 0, newCount: 0, newDiseases: [], warnings: [], errors: [] };
+  const out = { clientId: clientId, status: 'updated', claims: 0, newCount: 0, newDiseases: [], masterAdded: [], warnings: [], errors: [] };
   const ss = SpreadsheetApp.openById(sheetId);
   const configSheet = ss.getSheetByName('Config');
 
@@ -1539,7 +1545,10 @@ function refreshClientSheet_(clientId, sheetId, force) {
   out.newCount = fresh.length;
   out.newDiseases = fresh.slice(0, 8);
   const toProcess = force ? uniqueICDs : fresh;   // normal: only new diseases; force: re-apply today's rules to every disease
-  if (toProcess.length) generatePreventionContentForClient(sheetId, toProcess);
+  if (toProcess.length) {
+    out.masterAdded = detectNewICDs(toProcess);   // new diseases go into the master dictionary (flagged NEW) first
+    generatePreventionContentForClient(sheetId, toProcess);
+  }
 
   const v = validateClientSheet_(sheetId, ss, claims, colMap, configSheet);
   out.errors = out.errors.concat(v.errors);

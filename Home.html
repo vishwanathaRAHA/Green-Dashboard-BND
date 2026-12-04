@@ -397,6 +397,7 @@
                         ${(r.errors || []).map(e => '<li style="color:#b91c1c">❌ ' + escapeHtml(e) + '</li>').join('')}
                         ${(r.warnings || []).map(w => '<li style="color:#92400e">⚠️ ' + escapeHtml(w) + '</li>').join('')}
                         ${(!hasErr && !hasWarn) ? '<li style="color:#047857">✅ All checks passed</li>' : ''}
+                        ${(r.masterAdded || []).length ? '<li style="color:#1d4ed8">📘 Added to the master dictionary (flagged NEW): ' + r.masterAdded.slice(0, 8).map(escapeHtml).join(', ') + (r.masterAdded.length > 8 ? '… (' + r.masterAdded.length + ' total)' : '') + ' — add proper prevention/management text there.</li>' : ''}
                         ${(r.newDiseases || []).length ? '<li class="text-muted">New: ' + r.newDiseases.map(escapeHtml).join(', ') + (r.newCount > r.newDiseases.length ? '…' : '') + '</li>' : ''}
                     </ul></div>`;
             });
