@@ -1550,6 +1550,12 @@ function refreshClientSheet_(clientId, sheetId, force) {
     generatePreventionContentForClient(sheetId, toProcess);
   }
 
+  // Generation Date ("Data as on") = the day of this refresh, shown on the dashboard
+  if (configSheet) {
+    out.generationDate = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    setConfigValue_(configSheet, 'Generation Date', out.generationDate);
+  }
+
   const v = validateClientSheet_(sheetId, ss, claims, colMap, configSheet);
   out.errors = out.errors.concat(v.errors);
   out.warnings = out.warnings.concat(v.warnings);
@@ -1764,7 +1770,8 @@ function readGoogleSheetData(sheetId, clientId) {
         for (let i = 1; i < data.length; i++) {
           const key = String(data[i][0] || '').toLowerCase().trim();
           const value = data[i][1];
-          if (key === 'generation date') generationDate = String(value || '');
+          if (key === 'generation date') generationDate = (value instanceof Date)
+            ? Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(value || '');
           else if (key === 'policy start date') policyStartDate = String(value || '');
           else if (key === 'policy end date') policyEndDate = String(value || '');
           else if (key === 'client name') clientName = String(value || '');

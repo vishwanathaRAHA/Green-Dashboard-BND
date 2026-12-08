@@ -2163,6 +2163,14 @@
         .insight-item.clickable { cursor: pointer; }
         .insight-item.clickable:hover { box-shadow: 0 6px 18px rgba(80,140,80,0.15); }
 
+        /* ===== NEW: DATA AS-ON DATE ===== */
+        .asof-bar {
+            width: fit-content; margin: 12px auto 0; padding: 5px 16px; border-radius: 30px;
+            font-size: 0.78rem; font-weight: 600; color: #2a482a; background: rgba(235,248,225,0.8);
+            border: 1px solid rgba(170,215,155,0.55);
+        }
+        .asof-bar b { font-weight: 800; color: #1f3f2a; }
+
         /* ===== NEW: POLICY PERIOD BAR ===== */
         .period-bar {
             display: flex; align-items: center; flex-wrap: wrap; gap: 12px; justify-content: center;
@@ -2288,6 +2296,8 @@
     </div>
 
     <!-- POLICY PERIOD SWITCHER (visible only when previous policy data exists) -->
+    <div class="asof-bar" id="asOfBar" style="display:none;"><i class="far fa-calendar-check"></i> Data as on: <b id="asOfDate"></b></div>
+
     <div class="period-bar" id="periodBar" style="display:none;">
         <span class="period-bar-label"><i class="fas fa-calendar-alt"></i> Policy Period</span>
         <div class="period-buttons" id="periodButtons"></div>
@@ -3693,6 +3703,24 @@ function updatePeriodUI() {
     if (lbl) lbl.textContent = (period && !period.isCurrent) ? 'Policy Period (Previous)' : 'Policy Period';
 }
 
+// "Data as on" pill: the Generation Date from the client's sheet (updated on every refresh)
+function renderAsOf() {
+    const bar = document.getElementById('asOfBar');
+    const out = document.getElementById('asOfDate');
+    if (!bar || !out) return;
+    let txt = '';
+    const raw = String(generationDate || '').trim();
+    const m = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) {
+        txt = parseInt(m[3], 10) + ' ' + MONTHS_SHORT[parseInt(m[2], 10) - 1] + ' ' + m[1];   // no timezone shifting
+    } else if (raw) {
+        const d = new Date(raw);
+        if (!isNaN(d.getTime())) txt = d.getDate() + ' ' + MONTHS_SHORT[d.getMonth()] + ' ' + d.getFullYear();
+    }
+    out.textContent = txt;
+    bar.style.display = txt ? 'block' : 'none';
+}
+
 function selectPolicyPeriod(key) {
     if (key === currentPeriodKey) return;
     currentPeriodKey = key;
@@ -3791,6 +3819,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     refreshPeriodContent(false);
     updatePeriodUI();
+    renderAsOf();
 
     document.querySelectorAll('.nav-btn').forEach(btn => {
         btn.addEventListener('click', function() {

@@ -367,7 +367,7 @@
             if (r.status === 'deferred') return '<div class="refresh-note same">Waiting…</div>';
             const issues = (r.errors || []).length + (r.warnings || []).length;
             let txt = r.status === 'error' ? '<span style="color:#dc2626">Refresh failed</span>'
-                : '<span class="ok"><i class="fas fa-check-circle me-1"></i>Refreshed' + (r.newCount ? ' · ' + r.newCount + ' new disease' + (r.newCount > 1 ? 's' : '') : '') + '</span>';
+                : '<span class="ok"><i class="fas fa-check-circle me-1"></i>Refreshed' + (r.generationDate ? ' (data as on ' + escapeHtml(r.generationDate) + ')' : '') + (r.newCount ? ' · ' + r.newCount + ' new disease' + (r.newCount > 1 ? 's' : '') : '') + '</span>';
             if (issues) txt += ' · <a data-action="report" data-client="' + attr(clientId) + '">⚠ ' + issues + ' to check</a>';
             return '<div class="refresh-note">' + txt + '</div>';
         }
