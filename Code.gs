@@ -471,6 +471,27 @@ function uploadFile(data) {
       });
     }
 
+    // ---- Member census (lives data) ----
+    const hasCensus = !!data.hasCensus && !!data.censusFileContent;
+    let censusRecords = [], censusAgg = null, censusWarnings = [];
+    if (hasCensus) {
+      const censusMB = (data.censusFileContent.length * 3) / (4 * 1024 * 1024);
+      if (censusMB > MAX_FILE_SIZE_MB) throw new Error('Census file too large (' + censusMB.toFixed(1) + 'MB). Maximum: ' + MAX_FILE_SIZE_MB + 'MB');
+      const table = readExcelTable_(data.censusFileContent, data.censusFileName || 'census.xlsx');
+      const parsedCensus = censusRecordsFromTable_(table.headers, table.rows);
+      const agg = aggregateCensus_(parsedCensus.records, processedPolicies.map(p => p.policyNumber));
+      censusRecords = agg.records;
+      censusAgg = agg.byPolicy;
+      censusWarnings = parsedCensus.warnings.concat(agg.warnings);
+      processedPolicies.forEach(p => {
+        const a = censusAgg[p.policyNumber];
+        if (!a) return;
+        p.lives = a.lives;
+        p.walletBrackets = a.brackets.map(b => ({ sumInsured: b.si, lives: b.lives }));
+        p.livesDistribution = a.rel;
+      });
+    }
+
     let finalClientId = clientIdInput;
     if (!finalClientId) {
       finalClientId = 'client_' + Utilities.getUuid().substring(0, 8);
@@ -576,6 +597,16 @@ function uploadFile(data) {
       newICDsDetected = detectNewICDs(uniqueICDs);
     }
 
+    // Census tab + Summary tab (Client_Mapping workbook)
+    try {
+      if (hasCensus) writeCensusSheet_(sheetId, censusRecords); else clearCensusSheet_(sheetId);
+      upsertSummaryRows_(finalClientId, clientName || finalClientId, processedPolicies.map(p => ({
+        policy: p, stat: (censusAgg && censusAgg[p.policyNumber]) || statFromManual_(p)
+      })));
+    } catch (summaryError) {
+      censusWarnings.push('Census / Summary tab: ' + summaryError.message);
+    }
+
     const response = {
       success: true,
       clientId: finalClientId,
@@ -588,7 +619,9 @@ function uploadFile(data) {
       isPermanent: true,
       newICDsDetected: newICDsDetected,
       unknownPolicies: unknownPolicies,
+      censusWarnings: censusWarnings,
       stats: {
+        censusRows: censusRecords.length,
         records: parsedData.data.length,
         premium: totalPremium,
         earnedPremium: totalEarned,
@@ -1113,6 +1146,402 @@ function readPerPolicyLivesDistribution(sheetId) {
   } catch (e) { return []; }
 }
 
+// ============ MEMBER CENSUS (lives data) + SUMMARY SHEET ============
+// The census Excel has one row per life: Policy Number, Emp Code, Relation, Age, Gender, Sum Insured.
+// It is kept in a "Census" tab of the client's sheet. From it we compute:
+//   - Lives Distribution (relation-wise lives), Member Data (sum-insured brackets, UNIQUE employee codes only),
+//     Policies.Lives, and one row per policy in the "Summary" tab of the Client_Mapping workbook.
+const CENSUS_SHEET_NAME = 'Census';
+const SUMMARY_SHEET_NAME = 'Summary';
+const CENSUS_HEADERS = ['Policy Number', 'Emp Code', 'Relation', 'Age', 'Gender', 'Sum Insured'];
+const REL_KEYS = ['self', 'spouse', 'son', 'daughter', 'father', 'mother', 'fatherInLaw', 'motherInLaw', 'others'];
+const REL_LABELS = { self: 'Employee', spouse: 'Spouse', son: 'Son', daughter: 'Daughter', father: 'Father', mother: 'Mother', fatherInLaw: 'Father in Law', motherInLaw: 'Mother in Law', others: 'Others' };
+
+function normHeader_(h) { return String(h === null || h === undefined ? '' : h).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+function mapCensusColumns_(headers) {
+  const map = {};
+  headers.forEach((h, i) => {
+    const n = normHeader_(h);
+    if (!n) return;
+    if (map.policyNumber === undefined && /^polic(y|ies)(no|num|number|id)?$|^policyn/.test(n)) map.policyNumber = i;
+    else if (map.empCode === undefined && /^(emp|employee|member)?(code|id|no|number)$|^emp(code|id|no)|^employee(code|id|no|number)|^empcode/.test(n) && !/polic|claim/.test(n)) map.empCode = i;
+    else if (map.relation === undefined && /relation|^rltn|^rel$/.test(n)) map.relation = i;
+    else if (map.age === undefined && /^age/.test(n)) map.age = i;
+    else if (map.gender === undefined && /^(gender|sex)/.test(n)) map.gender = i;
+    else if (map.sumInsured === undefined && /suminsured|^si$|^sialpha|wallet|coveramount|^cover$|^sumassured/.test(n)) map.sumInsured = i;
+  });
+  return map;
+}
+
+function normalizeRelation_(v) {
+  const s = String(v === null || v === undefined ? '' : v).toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return 'others';
+  if (/^(self|employee|emp|principal|primary|member|main|proposer|insured)$/.test(s)) return 'self';
+  if (/in law|inlaw|^fil$|^mil$/.test(s) || /\blaw\b/.test(s)) {
+    if (/father|^fil$/.test(s)) return 'fatherInLaw';
+    if (/mother|^mil$/.test(s)) return 'motherInLaw';
+    return 'others';
+  }
+  if (/^(spouse|wife|husband|partner|life partner)$/.test(s)) return 'spouse';
+  if (/^(son|boy|child son)$/.test(s)) return 'son';
+  if (/^(daughter|girl|child daughter)$/.test(s)) return 'daughter';
+  if (/^(father|dad|papa)$/.test(s)) return 'father';
+  if (/^(mother|mom|mummy|mother mom)$/.test(s)) return 'mother';
+  return 'others';
+}
+
+function normalizeGender_(v) {
+  const s = String(v === null || v === undefined ? '' : v).trim().toLowerCase();
+  if (!s) return '';
+  if (s[0] === 'm') return 'M';
+  if (s[0] === 'f') return 'F';
+  return '';
+}
+
+function toNumber_(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : 0;
+  const n = parseFloat(String(v === null || v === undefined ? '' : v).replace(/[^0-9.\-]/g, ''));
+  return isNaN(n) ? 0 : n;
+}
+
+function cleanCode_(v) {
+  let s = String(v === null || v === undefined ? '' : v).trim();
+  if (/^\d+\.0+$/.test(s)) s = s.replace(/\.0+$/, '');
+  return s;
+}
+
+// headers + rows (arrays) -> { records, warnings } ; throws if required columns are missing
+function censusRecordsFromTable_(headers, rows) {
+  const m = mapCensusColumns_(headers);
+  const missing = [];
+  if (m.empCode === undefined) missing.push('Employee Code (emp_code)');
+  if (m.relation === undefined) missing.push('Relation');
+  if (missing.length) throw new Error('The census file is missing required column(s): ' + missing.join(', ') + '. Found headers: ' + headers.filter(h => String(h).trim()).join(', '));
+  const warnings = [];
+  if (m.policyNumber === undefined) warnings.push('The census has no Policy Number column; all lives were assigned to the single policy.');
+  if (m.age === undefined) warnings.push('The census has no Age column, so average age is blank.');
+  if (m.gender === undefined) warnings.push('The census has no Gender column, so the male / female split is blank.');
+  if (m.sumInsured === undefined) warnings.push('The census has no Sum Insured column, so sum-insured-wise lives are blank.');
+  const get = (row, idx) => idx === undefined ? '' : row[idx];
+  const records = [];
+  rows.forEach(row => {
+    const emp = cleanCode_(get(row, m.empCode));
+    const rel = get(row, m.relation);
+    const pn = cleanCode_(get(row, m.policyNumber));
+    if (!emp && !String(rel).trim() && !pn) return;   // blank line
+    const age = toNumber_(get(row, m.age));
+    records.push({
+      policy: pn, emp: emp, rel: normalizeRelation_(rel),
+      age: (age > 0 && age < 120) ? age : 0,
+      gender: normalizeGender_(get(row, m.gender)),
+      si: toNumber_(get(row, m.sumInsured))
+    });
+  });
+  return { records: records, warnings: warnings };
+}
+
+// Reads rows from the first sheet of an uploaded Excel (base64), then removes the temp files
+function readExcelTable_(fileContent, fileName) {
+  let tempFile = null, googleFileId = null;
+  try {
+    const decoded = Utilities.base64Decode(fileContent);
+    const blob = Utilities.newBlob(decoded, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', fileName);
+    tempFile = getOrCreateTempFolder().createFile(blob);
+    const googleFile = Drive.Files.copy({ title: 'temp_census_' + Date.now(), mimeType: MimeType.GOOGLE_SHEETS }, tempFile.getId());
+    googleFileId = googleFile.id;
+    const sheet = SpreadsheetApp.openById(googleFileId).getSheets()[0];
+    const lastRow = sheet.getLastRow(), lastCol = sheet.getLastColumn();
+    if (lastRow <= 1 || lastCol < 2) throw new Error('the file has no data');
+    const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+    return { headers: values[0], rows: values.slice(1) };
+  } catch (error) {
+    throw new Error('Census Excel could not be read: ' + error.message);
+  } finally {
+    try { if (tempFile) tempFile.setTrashed(true); } catch (e) {}
+    try { if (googleFileId) Drive.Files.remove(googleFileId); } catch (e) {}
+  }
+}
+
+// Per-policy statistics. Sum insured uses UNIQUE employee codes (a parental policy lists the same employee
+// once for the mother and once for the father - the employee must be counted only once).
+function aggregateCensus_(records, policyNumbers) {
+  const warnings = [];
+  const pnSet = {};
+  policyNumbers.forEach(p => { pnSet[String(p)] = true; });
+  const single = policyNumbers.length === 1 ? String(policyNumbers[0]) : '';
+  const grouped = {}, unmatched = {}, matched = [];
+  let noPolicy = 0;
+  records.forEach(r => {
+    const pn = r.policy || single;
+    if (!pn) { noPolicy++; return; }
+    if (!pnSet[pn]) { unmatched[pn] = (unmatched[pn] || 0) + 1; return; }
+    r.policy = pn;
+    (grouped[pn] = grouped[pn] || []).push(r);
+    matched.push(r);
+  });
+  if (matched.length === 0) {
+    throw new Error('None of the policy numbers in the census file match the policies entered' + (noPolicy ? ' (the census rows have no policy number)' : '') + '. Please check the Policy Number column.');
+  }
+  if (noPolicy) warnings.push(noPolicy + ' census row(s) had no policy number and were ignored.');
+  Object.keys(unmatched).forEach(pn => warnings.push('Census has ' + unmatched[pn] + ' row(s) for policy "' + pn + '", which is not one of your policies - ignored.'));
+
+  const byPolicy = {};
+  Object.keys(grouped).forEach(pn => {
+    const rows = grouped[pn];
+    const livesDistribution = {};
+    REL_KEYS.forEach(k => { livesDistribution[k] = 0; });
+    let ageSum = 0, ageN = 0, eAgeSum = 0, eAgeN = 0, male = 0, female = 0, eMale = 0, eFemale = 0, noEmp = 0;
+    const emps = {};
+    rows.forEach(r => {
+      livesDistribution[r.rel]++;
+      if (r.age) { ageSum += r.age; ageN++; if (r.rel === 'self') { eAgeSum += r.age; eAgeN++; } }
+      if (r.gender === 'M') { male++; if (r.rel === 'self') eMale++; }
+      if (r.gender === 'F') { female++; if (r.rel === 'self') eFemale++; }
+      if (!r.emp) { noEmp++; return; }
+      const e = emps[r.emp] = emps[r.emp] || { self: 0, any: 0 };
+      if (r.si > 0) {
+        if (r.rel === 'self') e.self = e.self || r.si;
+        else if (!e.any) e.any = r.si;
+        if ((e.self && r.si !== e.self) || (!e.self && e.any && r.si !== e.any)) e.conflict = true;
+      }
+    });
+    const bracketMap = {};
+    let employees = 0, noSI = 0, conflicts = 0;
+    Object.keys(emps).forEach(code => {
+      employees++;
+      const e = emps[code], si = e.self || e.any;
+      if (e.conflict) conflicts++;
+      if (!(si > 0)) { noSI++; return; }
+      bracketMap[si] = (bracketMap[si] || 0) + 1;
+    });
+    const brackets = Object.keys(bracketMap).map(k => ({ si: parseFloat(k), lives: bracketMap[k] })).sort((a, b) => a.si - b.si);
+    if (noEmp) warnings.push('Policy "' + pn + '": ' + noEmp + ' census row(s) have no Emp Code - counted as lives but not in the sum-insured split.');
+    if (noSI) warnings.push('Policy "' + pn + '": ' + noSI + ' employee(s) have no sum insured and are not in any bracket.');
+    if (conflicts) warnings.push('Policy "' + pn + '": ' + conflicts + ' employee code(s) have different sum insured on different rows; the Employee row (or first row) was used.');
+    const r1 = x => Math.round(x * 10) / 10;
+    byPolicy[pn] = {
+      hasCensus: true, lives: rows.length, uniqueEmployees: employees,
+      rel: livesDistribution, brackets: brackets,
+      avgAgeAll: ageN ? r1(ageSum / ageN) : '', avgAgeEmp: eAgeN ? r1(eAgeSum / eAgeN) : '',
+      maleAll: male, femaleAll: female, maleEmp: eMale, femaleEmp: eFemale
+    };
+  });
+  policyNumbers.forEach(pn => { if (!byPolicy[String(pn)]) warnings.push('Policy "' + pn + '" has no rows in the census file.'); });
+  return { byPolicy: byPolicy, warnings: warnings, records: matched };
+}
+
+function statFromManual_(p) {
+  const rel = {};
+  REL_KEYS.forEach(k => { rel[k] = (p.livesDistribution && p.livesDistribution[k]) || 0; });
+  return {
+    hasCensus: false, lives: p.lives || 0, rel: rel,
+    brackets: (p.walletBrackets || []).map(b => ({ si: b.sumInsured, lives: b.lives })),
+    avgAgeAll: '', avgAgeEmp: '', maleAll: '', femaleAll: '', maleEmp: '', femaleEmp: ''
+  };
+}
+
+function writeCensusSheet_(sheetId, records) {
+  const ss = SpreadsheetApp.openById(sheetId);
+  let sh = ss.getSheetByName(CENSUS_SHEET_NAME);
+  if (!sh) sh = ss.insertSheet(CENSUS_SHEET_NAME);
+  sh.clear();
+  sh.getRange(1, 1, 1, CENSUS_HEADERS.length).setValues([CENSUS_HEADERS]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  if (records.length) {
+    sh.getRange(2, 1, records.length, 2).setNumberFormat('@');
+    sh.getRange(2, 1, records.length, CENSUS_HEADERS.length).setValues(records.map(r => [
+      r.policy, r.emp, REL_LABELS[r.rel] || 'Others', r.age || '', r.gender === 'M' ? 'Male' : (r.gender === 'F' ? 'Female' : ''), r.si || ''
+    ]));
+  }
+}
+
+function clearCensusSheet_(sheetId) {
+  const sh = SpreadsheetApp.openById(sheetId).getSheetByName(CENSUS_SHEET_NAME);
+  if (sh && sh.getLastRow() > 1) sh.deleteRows(2, sh.getLastRow() - 1);
+}
+
+// Replaces the rows of the given policies in a 3-column tab (Member Data / Lives Distribution)
+function replacePolicyRows_(sheet, policyNumbers, newRows) {
+  const set = {};
+  policyNumbers.forEach(p => { set[String(p)] = true; });
+  const data = sheet.getDataRange().getValues();
+  const keep = [];
+  for (let i = 1; i < data.length; i++) {
+    const pn = String(data[i][0] === null ? '' : data[i][0]).trim();
+    if (!pn || set[pn]) continue;
+    keep.push([data[i][0], data[i][1], data[i][2]]);
+  }
+  const all = keep.concat(newRows);
+  const last = sheet.getLastRow();
+  if (last > 1) sheet.getRange(2, 1, last - 1, Math.max(3, sheet.getLastColumn())).clearContent();
+  if (all.length) sheet.getRange(2, 1, all.length, 3).setValues(all);
+}
+
+// ----- Summary tab (in the Client_Mapping workbook), one row per policy -----
+const SUMMARY_HEADERS = [
+  'Client Name', 'Client ID', 'Policy Number', 'Policy Type', 'Period', 'Premium', 'Earned Premium', 'Policy Start', 'Policy End',
+  'Current Quarter', 'Days Left', 'Months Left',
+  'Total Lives', 'Employee', 'Spouse', 'Son', 'Daughter', 'Father', 'Mother', 'Father in Law', 'Mother in Law', 'Others',
+  'Sum Insured-wise Lives', 'Last Updated',
+  'Avg Age (All Lives)', 'Avg Age (Employees)',
+  'Male (All Lives)', 'Female (All Lives)', 'Male % (All Lives)', 'Female % (All Lives)',
+  'Male (Employees)', 'Female (Employees)', 'Male % (Employees)', 'Female % (Employees)'
+];
+
+function parseDateLoose_(v) {
+  if (v instanceof Date) return isNaN(v.getTime()) ? '' : v;
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  if (!s) return '';
+  let m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  if (m) return new Date(parseInt(m[3]), parseInt(m[2]) - 1, parseInt(m[1]));
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return new Date(parseInt(m[1]), parseInt(m[2]) - 1, parseInt(m[3]));
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? '' : d;
+}
+
+function pct_(n, d) { return (typeof n === 'number' && typeof d === 'number' && n + d > 0) ? n / (n + d) : ''; }
+
+function summaryRow_(clientId, clientName, p, st, now) {
+  const rel = st.rel || {};
+  const siText = (st.brackets || []).map(b => '₹' + Math.round(b.si).toLocaleString('en-IN') + ': ' + b.lives).join(' | ');
+  return [
+    clientName, clientId, p.policyNumber, p.policyType || '', p.period === 'Previous' ? 'Previous' : 'Current',
+    p.premium || 0, p.earnedPremium || 0, parseDateLoose_(p.startDate), parseDateLoose_(p.endDate),
+    '', '', '',
+    st.lives || 0, rel.self || 0, rel.spouse || 0, rel.son || 0, rel.daughter || 0, rel.father || 0, rel.mother || 0,
+    rel.fatherInLaw || 0, rel.motherInLaw || 0, rel.others || 0,
+    siText, now,
+    st.avgAgeAll, st.avgAgeEmp,
+    st.maleAll, st.femaleAll, pct_(st.maleAll, st.femaleAll), pct_(st.femaleAll, st.maleAll),
+    st.maleEmp, st.femaleEmp, pct_(st.maleEmp, st.femaleEmp), pct_(st.femaleEmp, st.maleEmp)
+  ];
+}
+
+function buildSummaryEntries_(clientId, clientName, entries) {
+  const now = new Date();
+  return entries.map(e => summaryRow_(clientId, clientName, e.policy, e.stat, now));
+}
+
+// Replaces this client's rows in the Summary tab (pass [] to remove them)
+function writeSummaryRows_(clientId, newRows) {
+  const ss = getMappingSpreadsheet_();
+  if (!ss) throw new Error('Client_Mapping workbook not found, so the Summary tab was not updated.');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    let sh = ss.getSheetByName(SUMMARY_SHEET_NAME);
+    if (!sh) sh = ss.insertSheet(SUMMARY_SHEET_NAME);
+    const n = SUMMARY_HEADERS.length;
+    if (sh.getMaxColumns() < n) sh.insertColumnsAfter(sh.getMaxColumns(), n - sh.getMaxColumns());
+    sh.getRange(1, 1, 1, n).setValues([SUMMARY_HEADERS]).setFontWeight('bold').setBackground('#e8f5e9').setWrap(true);
+    sh.setFrozenRows(1);
+    sh.setFrozenColumns(3);
+
+    const last = sh.getLastRow();
+    const keep = [];
+    if (last > 1) {
+      sh.getRange(2, 1, last - 1, n).getValues().forEach(r => {
+        if (String(r[1]).trim() && String(r[1]).trim() !== clientId) keep.push(r);
+      });
+    }
+    const all = keep.concat(newRows);
+    all.sort((a, b) => String(a[0]).toLowerCase() < String(b[0]).toLowerCase() ? -1 : (String(a[0]).toLowerCase() > String(b[0]).toLowerCase() ? 1 : 0));
+    if (last > 1) sh.getRange(2, 1, last - 1, n).clearContent();
+    if (all.length) {
+      sh.getRange(2, 1, all.length, n).setValues(all);
+      // live columns (quarter / days left / months left always reflect today)
+      const f = [];
+      for (let i = 0; i < all.length; i++) {
+        const r = i + 2;
+        f.push([
+          '=IFERROR(IF(OR(E' + r + '="Previous",H' + r + '="",I' + r + '=""),"",IF(TODAY()>I' + r + ',"Expired",MIN(4,MAX(1,INT((TODAY()-H' + r + ')/91.25)+1)))),"")',
+          '=IFERROR(IF(OR(E' + r + '="Previous",I' + r + '=""),"",MAX(0,I' + r + '-TODAY())),"")',
+          '=IFERROR(IF(K' + r + '="","",ROUND(K' + r + '/30.4,1)),"")'
+        ]);
+      }
+      sh.getRange(2, 10, all.length, 3).setFormulas(f);
+      sh.getRange(2, 6, all.length, 2).setNumberFormat('#,##0');
+      sh.getRange(2, 8, all.length, 2).setNumberFormat('dd-mmm-yyyy');
+      sh.getRange(2, 24, all.length, 1).setNumberFormat('dd-mmm-yyyy hh:mm');
+      sh.getRange(2, 29, all.length, 2).setNumberFormat('0.0%');
+      sh.getRange(2, 33, all.length, 2).setNumberFormat('0.0%');
+    }
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function upsertSummaryRows_(clientId, clientName, entries) {
+  writeSummaryRows_(clientId, buildSummaryEntries_(clientId, clientName, entries));
+}
+
+// Raw read of the Policies tab (keeps real dates) for the refresh path
+function readPoliciesRaw_(ss) {
+  const sh = ss.getSheetByName('Policies');
+  if (!sh) return [];
+  const data = sh.getDataRange().getValues();
+  const out = [];
+  for (let i = 1; i < data.length; i++) {
+    const pn = String(data[i][0] === null ? '' : data[i][0]).trim();
+    if (!pn) continue;
+    out.push({
+      row: i + 1, policyNumber: pn, policyType: String(data[i][1] || ''),
+      premium: parseFloat(data[i][2]) || 0, earnedPremium: parseFloat(data[i][3]) || 0, lives: parseInt(data[i][4]) || 0,
+      startDate: data[i][5], endDate: data[i][6],
+      period: String(data[i][8] || '').toLowerCase() === 'previous' ? 'Previous' : 'Current'
+    });
+  }
+  return out;
+}
+
+// Used by Refresh: recompute everything from the Census tab (if there is one), then update the Summary tab
+function refreshCensusAndSummary_(ss, sheetId, clientId, configSheet, out) {
+  const policies = readPoliciesRaw_(ss);
+  if (!policies.length) return;
+  let agg = null;
+  const cs = ss.getSheetByName(CENSUS_SHEET_NAME);
+  if (cs && cs.getLastRow() > 1) {
+    const vals = cs.getDataRange().getValues();
+    const parsed = censusRecordsFromTable_(vals[0], vals.slice(1));
+    const res = aggregateCensus_(parsed.records, policies.map(p => p.policyNumber));
+    out.warnings = out.warnings.concat(parsed.warnings, res.warnings);
+    agg = res.byPolicy;
+    out.censusRows = res.records.length;
+    const covered = Object.keys(agg);
+    const memberRows = [], livesRows = [];
+    covered.forEach(pn => {
+      agg[pn].brackets.forEach(b => memberRows.push([pn, b.si, b.lives]));
+      REL_KEYS.forEach(k => { if (agg[pn].rel[k] > 0) livesRows.push([pn, REL_LABELS[k], agg[pn].rel[k]]); });
+    });
+    replacePolicyRows_(getOrCreateMemberDataSheet(sheetId), covered, memberRows);
+    replacePolicyRows_(getOrCreateLivesDistributionSheet(sheetId), covered, livesRows);
+    const pSheet = ss.getSheetByName('Policies');
+    policies.forEach(p => { if (agg[p.policyNumber]) { pSheet.getRange(p.row, 5).setValue(agg[p.policyNumber].lives); p.lives = agg[p.policyNumber].lives; } });
+  }
+  // policies without census: take lives split / brackets from the tabs
+  const memberBy = {}, livesBy = {};
+  readPerPolicyMemberData(sheetId).forEach(m => { (memberBy[m.policyNumber] = memberBy[m.policyNumber] || []).push({ si: m.sumInsured, lives: m.lives }); });
+  readPerPolicyLivesDistribution(sheetId).forEach(l => {
+    const k = normalizeRelation_(l.relation);
+    livesBy[l.policyNumber] = livesBy[l.policyNumber] || {};
+    livesBy[l.policyNumber][k] = (livesBy[l.policyNumber][k] || 0) + l.count;
+  });
+  const entries = policies.map(p => {
+    let st = agg && agg[p.policyNumber];
+    if (!st) {
+      st = { hasCensus: false, lives: p.lives, rel: livesBy[p.policyNumber] || {}, brackets: memberBy[p.policyNumber] || [],
+             avgAgeAll: '', avgAgeEmp: '', maleAll: '', femaleAll: '', maleEmp: '', femaleEmp: '' };
+    }
+    return { policy: p, stat: st };
+  });
+  const name = getConfigValue_(configSheet, 'Client Name') || clientId;
+  upsertSummaryRows_(clientId, name, entries);
+  out.summaryRows = entries.length;
+}
+
 // ============ MEETING REQUESTS ============
 
 function getMasterMeetingRequestsSheet() {
@@ -1555,6 +1984,9 @@ function refreshClientSheet_(clientId, sheetId, force) {
     out.generationDate = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
     setConfigValue_(configSheet, 'Generation Date', out.generationDate);
   }
+
+  try { refreshCensusAndSummary_(ss, sheetId, clientId, configSheet, out); }
+  catch (e) { out.warnings.push('Census / Summary: ' + e.message); }
 
   const v = validateClientSheet_(sheetId, ss, claims, colMap, configSheet);
   out.errors = out.errors.concat(v.errors);
@@ -2339,6 +2771,7 @@ function deleteDashboard(id) {
         props.setProperty('client_mapping', JSON.stringify(map));
       }
       removeClientFromMapping(clientId);
+      try { writeSummaryRows_(clientId, []); } catch (e) {}
       try { CacheService.getScriptCache().remove(STATUS_CACHE_KEY); } catch (e) {}
 
       if (sheetId) {
