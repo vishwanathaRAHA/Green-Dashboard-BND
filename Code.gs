@@ -1805,6 +1805,7 @@ function saveClientMapping(clientId, sheetId, clientName, shareUrl) {
           dataSheet.getRange(i + 1, 2).setValue(clientName || '');
           dataSheet.getRange(i + 1, 3).setValue(sheetId || '');
           dataSheet.getRange(i + 1, 4).setValue(shareUrl || '');
+          if (sheetId) dataSheet.getRange(i + 1, LINK_COL).setValue(sheetUrl_(sheetId));
           if (!freshData[i][4]) dataSheet.getRange(i + 1, 5).setValue(new Date().toISOString());
           exists = true;
           break;
@@ -1812,13 +1813,13 @@ function saveClientMapping(clientId, sheetId, clientName, shareUrl) {
       }
       if (!exists) {
         ensureStatusColumn_(dataSheet);
-        dataSheet.appendRow([clientId, clientName || '', sheetId || '', shareUrl || '', new Date().toISOString(), 'Active']);
+        dataSheet.appendRow([clientId, clientName || '', sheetId || '', shareUrl || '', new Date().toISOString(), 'Active', sheetId ? sheetUrl_(sheetId) : '']);
       }
     } else {
       sheetFile = SpreadsheetApp.create(CLIENT_MAPPING_SHEET_NAME);
       const dataSheet = sheetFile.getActiveSheet();
-      dataSheet.appendRow(EXPECTED_HEADERS.concat(['Status']));
-      dataSheet.appendRow([clientId, clientName || '', sheetId || '', shareUrl || '', new Date().toISOString(), 'Active']);
+      dataSheet.appendRow(EXPECTED_HEADERS.concat(['Status', 'Google Sheet Link']));
+      dataSheet.appendRow([clientId, clientName || '', sheetId || '', shareUrl || '', new Date().toISOString(), 'Active', sheetId ? sheetUrl_(sheetId) : '']);
       ensureStatusColumn_(dataSheet);
     }
     return true;
@@ -2031,6 +2032,7 @@ function refreshClients(clientIds, force) {
 const SUPPORT_EMAIL = 'support@rahainsure.com';
 const STATUS_CACHE_KEY = 'client_status_map_v1';
 const STATUS_COL = 6;
+const LINK_COL = 7;   // 'Google Sheet Link' column in Client_Mapping
 
 function getMappingSpreadsheet_() {
   const files = DriveApp.getFilesByName(CLIENT_MAPPING_SHEET_NAME);
@@ -2100,9 +2102,35 @@ function ensureStatusColumn_(sheet) {
   sheet.getRange(2, STATUS_COL, rows, 1).setDataValidation(rule);
 }
 
+function sheetUrl_(sheetId) { return 'https://docs.google.com/spreadsheets/d/' + sheetId + '/edit'; }
+
+// Adds the "Google Sheet Link" column and fills it for every client that has none (covers old dashboards too)
+function fillSheetLinks_(sheet, values) {
+  try {
+    if (sheet.getMaxColumns() < LINK_COL) sheet.insertColumnsAfter(sheet.getMaxColumns(), LINK_COL - sheet.getMaxColumns());
+    let changed = false;
+    if (String((values[0] || [])[LINK_COL - 1] || '').trim() !== 'Google Sheet Link') {
+      sheet.getRange(1, LINK_COL).setValue('Google Sheet Link');
+      changed = true;
+    }
+    const missing = [];
+    for (let i = 1; i < values.length; i++) {
+      const sheetId = String(values[i][2] || '').trim();
+      if (!sheetId || String(values[i][LINK_COL - 1] || '').trim()) continue;
+      missing.push({ row: i + 1, url: sheetUrl_(sheetId) });
+    }
+    missing.forEach(m => sheet.getRange(m.row, LINK_COL).setValue(m.url));
+    if (missing.length || changed) {
+      const full = sheet.getDataRange().getValues();
+      for (let i = 1; i < full.length; i++) if (values[i]) values[i][LINK_COL - 1] = full[i][LINK_COL - 1];
+    }
+  } catch (e) { console.error('fillSheetLinks_ failed:', e); }
+}
+
 // One read of the whole mapping sheet -> array of client rows
 function readClientMappingRows_(sheet) {
   const values = sheet.getDataRange().getValues();
+  fillSheetLinks_(sheet, values);
   const rows = [];
   for (let i = 1; i < values.length; i++) {
     const r = values[i];
@@ -2115,6 +2143,7 @@ function readClientMappingRows_(sheet) {
       clientName: String(r[1] || ''),
       sheetId: String(r[2] || ''),
       shareUrl: String(r[3] || ''),
+      sheetUrl: String(r[2] || '').trim() ? sheetUrl_(String(r[2]).trim()) : '',
       createdAt: created ? String(created) : '',
       status: String(r[STATUS_COL - 1] || '').trim().toLowerCase() === 'inactive' ? 'Inactive' : 'Active'
     });
