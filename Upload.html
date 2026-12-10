@@ -71,6 +71,9 @@
         .toggle-card .toggle-indicator { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #64748b; margin-top: 8px; }
         .toggle-card.active-yes .toggle-indicator { color: #059669; }
         .toggle-card.active-no .toggle-indicator { color: #dc2626; }
+        body.census-on .policy-subsection, body.census-on .livesCol { display: none !important; }
+        .census-box { background:#f8fafc; border:2px dashed #94a3b8; border-radius:10px; padding:14px; margin-top:12px; }
+        .census-box.has-file { border-color:#10b981; background:#f0fdf4; }
         .file-requirements { background: #f8fafc; border-radius: 10px; padding: 15px; margin-top: 20px; border-left: 4px solid #3b82f6; }
         .container { max-height: 100vh; overflow-y: auto; }
         .column-requirements { background: #fefce8; border-left: 4px solid #f59e0b; padding: 12px 16px; border-radius: 8px; margin-top: 12px; }
@@ -226,6 +229,31 @@
             </div>
         </div>
 
+        <!-- Member census (lives data) -->
+        <div class="mb-4" id="censusSection" style="display: none;">
+            <div class="date-input-container">
+                <div class="form-section-title"><i class="fas fa-users text-primary"></i>Member Census (Lives Data)</div>
+                <p class="text-muted small mb-3">Upload a second Excel with one row per life. Lives by relation, sum-insured-wise lives, average age and male / female split are calculated from it, so you do not need to type them. Sum insured is counted once per unique employee code.</p>
+                <div class="toggle-row">
+                    <div class="toggle-card active-yes" id="censusYes" onclick="setCensus(true)">
+                        <div class="toggle-title">&#9989; Yes - Upload Census Excel</div>
+                        <div class="toggle-desc">Columns: Policy Number, Emp Code, Relation, Age, Gender, Sum Insured.</div>
+                        <div class="toggle-indicator"><i class="fas fa-check-circle"></i> <span>Selected</span></div>
+                    </div>
+                    <div class="toggle-card" id="censusNo" onclick="setCensus(false)">
+                        <div class="toggle-title">&#9997;&#65039; No - Enter Manually</div>
+                        <div class="toggle-desc">Type wallet brackets and lives by relation for each policy.</div>
+                        <div class="toggle-indicator"><i class="fas fa-circle"></i> <span>Choose</span></div>
+                    </div>
+                </div>
+                <div class="census-box" id="censusBox">
+                    <label class="form-label small fw-bold mb-1">Census Excel (.xlsx / .xls)</label>
+                    <input type="file" class="form-control" id="censusInput" accept=".xlsx,.xls" onchange="handleCensusSelect()">
+                    <div class="small mt-2" id="censusInfo" style="color:#64748b;">No census file selected.</div>
+                </div>
+            </div>
+        </div>
+
         <!-- Policies with per-policy wallet + lives -->
         <div class="mb-4" id="policiesSection" style="display: none;">
             <div class="policy-container">
@@ -248,6 +276,7 @@
                 <li>Required columns: Claim ID, Employee Code, Service Type (ICD), Claimed Amount, Paid Amount, Total Amount, Category</li>
                 <li>File should not contain merged cells</li>
                 <li>Maximum file size: 10MB</li>
+                <li>Census Excel (optional): Policy Number, Emp Code (required), Relation (required), Age, Gender, Sum Insured - one row per life</li>
             </ul>
             <div class="column-requirements mt-3">
                 <h6 class="mb-1"><i class="fas fa-columns me-2"></i>Optional Columns for Enhanced Features:</h6>
@@ -327,6 +356,8 @@
         let policyBlockCount = 0;
         let selectedFileBase64 = null;   // file contents, read into memory the moment the file is chosen
         let fileReadPending = false;
+        let hasCensus = true;
+        let censusFile = null, censusBase64 = null, censusReadPending = false;
         
         const uploadZone = document.getElementById('uploadZone');
         const fileInput = document.getElementById('fileInput');
@@ -406,6 +437,8 @@
                 dateSection.style.display = 'block';
                 ageSection.style.display = 'block';
                 previousSection.style.display = hasClaims ? 'block' : 'none';
+                document.getElementById('censusSection').style.display = 'block';
+                document.body.classList.toggle('census-on', hasCensus);
                 policiesSection.style.display = 'block';
                 if (policiesContainer.children.length === 0) addPolicyBlock();
                 const today = new Date().toISOString().split('T')[0];
@@ -540,7 +573,7 @@
                     </div>
                 </div>
                 <div class="row">
-                    <div class="col-md-4 mb-2">
+                    <div class="col-md-4 mb-2 livesCol">
                         <label class="form-label small fw-bold">Lives *</label>
                         <input type="number" class="form-control policyLivesInput" placeholder="e.g., 100">
                     </div>
@@ -734,6 +767,50 @@
             return policies;
         }
         
+        // ============ CENSUS ============
+        function setCensus(val) {
+            hasCensus = val;
+            const y = document.getElementById('censusYes'), n = document.getElementById('censusNo');
+            y.className = 'toggle-card' + (val ? ' active-yes' : '');
+            n.className = 'toggle-card' + (val ? '' : ' active-no');
+            y.querySelector('.toggle-indicator').innerHTML = val ? '<i class="fas fa-check-circle"></i> <span>Selected</span>' : '<i class="fas fa-circle"></i> <span>Choose</span>';
+            n.querySelector('.toggle-indicator').innerHTML = val ? '<i class="fas fa-circle"></i> <span>Choose</span>' : '<i class="fas fa-check-circle"></i> <span>Selected</span>';
+            document.getElementById('censusBox').style.display = val ? 'block' : 'none';
+            document.body.classList.toggle('census-on', val);
+        }
+        function handleCensusSelect() {
+            const input = document.getElementById('censusInput');
+            const file = input.files[0];
+            const info = document.getElementById('censusInfo');
+            censusFile = null; censusBase64 = null;
+            document.getElementById('censusBox').classList.remove('has-file');
+            if (!file) { info.textContent = 'No census file selected.'; return; }
+            const ext = '.' + file.name.split('.').pop().toLowerCase();
+            if (!['.xlsx', '.xls'].includes(ext)) { showError('Please upload the census as an Excel file (.xlsx or .xls)'); input.value = ''; return; }
+            if (file.size > 10 * 1024 * 1024) { showError('Census file too large. Maximum: 10MB'); input.value = ''; return; }
+            censusFile = file;
+            censusReadPending = true;
+            info.textContent = 'Reading ' + file.name + ' ...';
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                if (censusFile !== file) return;
+                censusReadPending = false;
+                const r = String(e.target.result || '');
+                const b64 = r.indexOf(',') !== -1 ? r.split(',')[1] : '';
+                if (!b64) { censusFile = null; info.textContent = 'Could not read this file. Save a copy to your Desktop and select it again.'; return; }
+                censusBase64 = b64;
+                info.textContent = file.name + ' (' + formatFileSize(file.size) + ') ready';
+                document.getElementById('censusBox').classList.add('has-file');
+            };
+            reader.onerror = function() {
+                if (censusFile !== file) return;
+                censusReadPending = false; censusFile = null;
+                info.textContent = 'Could not read this file. Save a copy to your Desktop and select it again.';
+            };
+            reader.readAsDataURL(file);
+            hideError();
+        }
+
         // ============ FILE HANDLING ============
         function handleFileSelect() { handleFile(fileInput.files[0]); }
         function handleDrop(e) {
@@ -809,6 +886,7 @@
                     if (p.endDate < p.startDate) { showError(`Policy ${i+1} (Previous): End date cannot be before the start date`); return false; }
                     continue;
                 }
+                if (hasCensus) continue;   // lives and sum insured come from the census file
                 if (p.walletBrackets.length === 0) { showError(`Policy ${i+1}: At least one wallet bracket is required`); return false; }
                 const livesSum = p.livesDistribution.self + p.livesDistribution.spouse + p.livesDistribution.son + p.livesDistribution.daughter + p.livesDistribution.father + p.livesDistribution.mother + p.livesDistribution.fatherInLaw + p.livesDistribution.motherInLaw;
                 if (livesSum === 0) { showError(`Policy ${i+1}: Lives distribution must have at least one life`); return false; }
@@ -836,6 +914,9 @@
             if (hasClaims && !selectedFile) { showError('Please upload the Excel file'); return; }
             if (hasClaims && fileReadPending) { showError('Still reading your file - please try again in a second.'); return; }
             if (hasClaims && !selectedFileBase64) { showError('Your file is no longer available. Please select the Excel file again.'); return; }
+            if (hasCensus && !censusFile) { showError('Please upload the census Excel, or choose "No - Enter Manually".'); return; }
+            if (hasCensus && censusReadPending) { showError('Still reading the census file - please try again in a second.'); return; }
+            if (hasCensus && !censusBase64) { showError('The census file is no longer available. Please select it again.'); return; }
             
             uploadInProgress = true;
             btnText.style.display = 'none';
@@ -867,6 +948,9 @@
                     generationDate: generationDate,
                     clientName: clientName,
                     ageDataAvailable: ageDataAvailable,
+                    hasCensus: hasCensus,
+                    censusFileContent: hasCensus ? censusBase64 : '',
+                    censusFileName: hasCensus && censusFile ? censusFile.name : '',
                     policies: policies
                 };
                 
@@ -924,6 +1008,20 @@
                 unknownPolicyAlert.style.display = 'none';
             }
             
+            const cw = response.censusWarnings || [];
+            let cwBox = document.getElementById('censusWarnBox');
+            if (!cwBox) {
+                cwBox = document.createElement('div');
+                cwBox.id = 'censusWarnBox';
+                cwBox.className = 'alert alert-warning mt-3';
+                unknownPolicyAlert.parentNode.insertBefore(cwBox, unknownPolicyAlert.nextSibling);
+            }
+            if (cw.length) {
+                cwBox.style.display = 'block';
+                cwBox.innerHTML = '<strong>Census notes:</strong><ul class="mb-0 mt-1"></ul>';
+                cw.forEach(t => { const li = document.createElement('li'); li.textContent = t; cwBox.querySelector('ul').appendChild(li); });
+            } else cwBox.style.display = 'none';
+
             if (response.shareUrl) {
                 shareLink.value = response.shareUrl;
                 openDashboardBtn.href = response.shareUrl;
