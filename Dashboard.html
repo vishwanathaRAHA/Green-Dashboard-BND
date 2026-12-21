@@ -2907,7 +2907,7 @@
                 </div>
             </div>
             <div class="dash-card col-span-3">
-                <h3><i class="fas fa-exchange-alt"></i><span class="title-text"> Reimbursement vs Cashless</span></h3>
+                <h3><i class="fas fa-exchange-alt"></i><span class="title-text"> Cashless vs Reimbursement vs OPD</span></h3>
                 <div class="info-graphic" id="reimbursementContent"></div>
             </div>
         </div>
@@ -4866,7 +4866,7 @@ function buildAggregation(claims) {
         topUniqueHospital: new Map(),
         walletBracketCounts: {},
         employeeCount: 0, dependentCount: 0, employeeAmount: 0, dependentAmount: 0,
-        cashlessCount: 0, reimburseCount: 0, cashlessAmount: 0, reimburseAmount: 0,
+        cashlessCount: 0, reimburseCount: 0, cashlessAmount: 0, reimburseAmount: 0, opdCount: 0, opdAmount: 0,
         statusCounts: { settled: 0, inProcess: 0, denied: 0 }
     };
 
@@ -4973,6 +4973,7 @@ function buildAggregation(claims) {
 
         const ctLower = (getValue(row, 'claimType') || '').toLowerCase();
         if (ctLower.includes('cashless')) { agg.cashlessCount++; agg.cashlessAmount += paid; }
+        else if (ctLower.includes('opd')) { agg.opdCount++; agg.opdAmount += paid; }
         else { agg.reimburseCount++; agg.reimburseAmount += paid; }
 
         if (!denied) {
@@ -5353,18 +5354,22 @@ function updateInfographics() {
             c2.innerHTML = '<div class="empty-chart-placeholder" style="height:120px; border:none; background:transparent;"><div class="big-zero" style="font-size:28px;">0</div><div class="label">No claims data</div></div>';
         } else {
             const agg = aggCache;
-            const t = agg.cashlessCount + agg.reimburseCount;
+            const t = agg.cashlessCount + agg.reimburseCount + agg.opdCount;
             const cp = t > 0 ? (agg.cashlessCount / t * 100).toFixed(1) : 0;
             const rp = t > 0 ? (agg.reimburseCount / t * 100).toFixed(1) : 0;
-            const ta = agg.cashlessAmount + agg.reimburseAmount;
+            const op = t > 0 ? (agg.opdCount / t * 100).toFixed(1) : 0;
+            const ta = agg.cashlessAmount + agg.reimburseAmount + agg.opdAmount;
             const cap = ta > 0 ? (agg.cashlessAmount / ta * 100).toFixed(1) : 0;
             const rap = ta > 0 ? (agg.reimburseAmount / ta * 100).toFixed(1) : 0;
+            const oap = ta > 0 ? (agg.opdAmount / ta * 100).toFixed(1) : 0;
             c2.innerHTML =
                 '<div class="stat-row"><span><span class="legend-dot" style="background:#3a8a4a;"></span>Cashless</span><span><strong>' + agg.cashlessCount + '</strong> <span style="color:#94a3b8; font-size:0.6rem;">(' + cp + '%)</span></span></div>' +
                 '<div class="stat-row"><span><span class="legend-dot" style="background:#a8c89a;"></span>Reimbursement</span><span><strong>' + agg.reimburseCount + '</strong> <span style="color:#94a3b8; font-size:0.6rem;">(' + rp + '%)</span></span></div>' +
-                '<div class="segmented-progress"><div class="segment" style="width:' + cp + '%; background:#3a8a4a;"></div><div class="segment" style="width:' + rp + '%; background:#a8c89a;"></div></div>' +
+                (agg.opdCount > 0 ? '<div class="stat-row"><span><span class="legend-dot" style="background:#d9b44a;"></span>OPD</span><span><strong>' + agg.opdCount + '</strong> <span style="color:#94a3b8; font-size:0.6rem;">(' + op + '%)</span></span></div>' : '') +
+                '<div class="segmented-progress"><div class="segment" style="width:' + cp + '%; background:#3a8a4a;"></div><div class="segment" style="width:' + rp + '%; background:#a8c89a;"></div>' + (agg.opdCount > 0 ? '<div class="segment" style="width:' + op + '%; background:#d9b44a;"></div>' : '') + '</div>' +
                 '<div class="stat-row" style="margin-top:6px;"><span>Cashless Amount</span><span><strong>' + formatCurrency(agg.cashlessAmount) + '</strong> <span style="color:#94a3b8; font-size:0.6rem;">(' + cap + '%)</span></span></div>' +
-                '<div class="stat-row"><span>Reimbursement</span><span><strong>' + formatCurrency(agg.reimburseAmount) + '</strong> <span style="color:#94a3b8; font-size:0.6rem;">(' + rap + '%)</span></span></div>';
+                '<div class="stat-row"><span>Reimbursement</span><span><strong>' + formatCurrency(agg.reimburseAmount) + '</strong> <span style="color:#94a3b8; font-size:0.6rem;">(' + rap + '%)</span></span></div>' +
+                (agg.opdCount > 0 ? '<div class="stat-row"><span>OPD</span><span><strong>' + formatCurrency(agg.opdAmount) + '</strong> <span style="color:#94a3b8; font-size:0.6rem;">(' + oap + '%)</span></span></div>' : '');
         }
     }
 }
