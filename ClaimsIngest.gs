@@ -75,12 +75,23 @@ const ING_SEED_ALIASES = [
   ['CONGENITAL DISORDERS', 'Congenital malformations, deformations and chromosomal abnormalities'],
   ['DISORDERS OF THE MUSCULOSKELTAL SYSTEM', 'Diseases of the musculoskeletal system and connective tissue'],
   ['Others', 'Others'],
-  ['-', 'Others']
+  ['-', 'Others'],
+  ['Not coded', 'Others'],
+  ['Symptoms not elsewhere classified', 'Symptoms, signs and abnormal clinical and laboratory findings, not elsewhere classified'],
+  ['Symptoms, signs (not elsewhere classified)', 'Symptoms, signs and abnormal clinical and laboratory findings, not elsewhere classified'],
+  ['SYMPTOMS, SIGNS AND ABNORMAL CLINICAL AND LABORATORY FINDINGS', 'Symptoms, signs and abnormal clinical and laboratory findings, not elsewhere classified'],
+  ['Injury, poisoning (external causes)', 'Injury, poisoning and certain other consequences of external causes'],
+  ['Endocrine, nutritional, metabolic diseases', 'Endocrine, nutritional and metabolic diseases'],
+  ['FRACTURES,MUSCULOSKELETAL & CONNECTIVE TISSUE DISEASES', 'Diseases of the musculoskeletal system and connective tissue'],
+  ['PERINATAL/NEWBORN DISEASES', 'Certain conditions originating in the perinatal period']
 ];
 
 // ---- source definitions ----------------------------------------------------
-// status.map keys are matched ignoring case and extra spaces.
-// cols.X lists header names to try, first one found in the file is used.
+// cols.X lists header names to try; the first NON-BLANK value among them is used.
+// status.cols: header(s) holding the claim status; status.map keys are matched ignoring
+//   case and extra spaces. A rule with fixedStatus takes the status from the sheet name.
+// typeMap: source-specific claim type values. opd: how an OPD claim is recognised.
+// pregCols: columns whose text decides Normal Delivery or Cesarean for pregnancy claims.
 const ING_SOURCES = {
   digit: {
     label: 'Go Digit',
@@ -94,7 +105,7 @@ const ING_SOURCES = {
     },
     status: { cols: ['claim_status'], map: { 'REJECTED': ING_DENIED, 'PAID': ING_SETTLED, 'OUTSTANDING': ING_PROCESS } },
     opd: { col: 'loss_type', equals: ['outpatient treatment'] },
-    notes: { zeroClaimedWarn: true }
+    zeroClaimedWarn: true
   },
   niva: {
     label: 'Niva Bupa',
@@ -134,12 +145,127 @@ const ING_SOURCES = {
     status: { cols: ['Claim_Stage'], map: {
       'Settled': ING_SETTLED, 'In Process': ING_PROCESS, 'Processed': ING_PROCESS, 'Denied': ING_DENIED } },
     opd: { hospitalEquals: ['opd'] }
+  },
+  care: {
+    label: 'Care Health',
+    cols: {
+      EMP_CODE: ['employee_no'], SI: ['sum_insured'], Rltn: ['relationship_desc'], Claims: ['whopaid', 'Claims'],
+      ICD: ['icd_description'], ICDCODE: ['icd_code'], HSP: ['hospital_name'],
+      Claimed: ['claim_amount'], Total: ['amount'], Denied: ['reason_if_not_paid', 'claim_case_note'],
+      Name: ['insured_member_name'], ClaimID: ['al/cl', 'claimnumber'], Date: ['date_of_registration_of_claim'],
+      Age: ['age'], Gender: ['gender'], Policy: ['policy number'],
+      PeriodFrom: ['policy_start_date'], PeriodTo: ['policy_end_date']
+    },
+    status: { cols: ['claim_status'], map: {
+      'Reimbursement Settled': ING_SETTLED, 'Cashless Settled': ING_SETTLED, 'Cancelled': ING_DENIED,
+      'Reimbursement Pending At Doctor': ING_PROCESS, 'Cashless Pending At Doctor': ING_PROCESS,
+      'Cashless under Query': ING_PROCESS, 'Reimbursement under Query': ING_PROCESS } },
+    pregCols: ['icdevel3 desc'],
+    deniedOneLine: true
+  },
+  fhpl: {
+    label: 'FHPL',
+    cols: {
+      EMP_CODE: ['employeeid'], SI: ['coverageamount'], Rltn: ['relationship'], Claims: ['Claim Type'],
+      ICD: ['icdcode First Level'], HSP: ['Providername'], Claimed: ['claimamount'], Total: ['Incurred Amount'],
+      Denied: ['Rejection Remarks'], Name: ['Membername'], ClaimID: ['claimid'], Date: ['Claimreceiveddate'],
+      Age: ['Yrs'], Gender: ['Gender'], Policy: ['Policy No']
+    },
+    totalAlt: { settled: ['settledamt'], incurred: ['Incurred Amount'] },
+    status: { cols: ['Current Claim Status'], map: { 'Settled': ING_SETTLED, 'Repudiated': ING_DENIED } },
+    typeMap: { 'pp': 'Cashless', 'mr': 'Reimbursement' },
+    opd: { col: 'Service Type', equals: ['out-patient', 'out patient', 'outpatient'], extra: [{ col: 'Diagnosis', equals: ['opd'] }] },
+    pregCols: ['Diagnosis', 'Service Type', 'Service Sub Type', 'icdcode First Level', 'icdcode Second Level', 'icdcode Third Level']
+  },
+  ghpl: {
+    label: 'GHPL',
+    cols: {
+      EMP_CODE: ['EMPLOYEE_NUMBER'], SI: ['SUMINSURED'], Rltn: ['RELATION'], Claims: ['CLAIMTYPE'],
+      ICD: ['ICD'], ICDCODE: ['ICD code'], HSP: ['HOSPITAL_NAME'], Claimed: ['CLAIMED AMOUNT'],
+      Total: ['PAID / RESERVE AMOUNT'], Denied: ['DENIED/CLOSEREMARKS'], Name: ['CLAIMANT_NAME'],
+      ClaimID: ['INSURER_CLAIM_NO', 'CCNNO'], Date: ['INTIMATIONDT'], Age: ['AGE'], Gender: ['SEX'],
+      Policy: ['POLICY_NUMBER'], PeriodFrom: ['DOC'], PeriodTo: ['DOE']
+    },
+    status: { cols: ['STATUS'], map: {
+      'Settled': ING_SETTLED, 'Under Process': ING_PROCESS, 'Deficiency': ING_PROCESS, 'Payment Initiated': ING_PROCESS,
+      'Ready for payment': ING_PROCESS, 'Claim Bills Pending': ING_PROCESS, 'Claim Intimation': ING_PROCESS,
+      'Bank details awaited': ING_PROCESS, 'Claim denied': ING_DENIED, 'Under Rejection Approval': ING_DENIED } },
+    typeMap: { 'member': 'Reimbursement' }
+  },
+  hi: {
+    label: 'Health India',
+    cols: {
+      EMP_CODE: ['EMPLOYEE_CODE'], SI: ['SUM_INSURED'], Rltn: ['RELATION_NAME'], Claims: ['CCN_TYPE_NAME'],
+      ICD: ['DISEASE_NAME_LEVEL_I'], HSP: ['HOSPITAL_NAME'], Claimed: ['CLAIMED_AMOUNT'], Total: ['INCURRED_AMT'],
+      Denied: ['REPUDATION DETAILS'], Name: ['INSURED'], ClaimID: ['CLAIM_NUMBER'], Date: ['CCN_DATE'],
+      Age: ['AGE'], Gender: ['GENDER'], Policy: ['POLICY_NO']
+    },
+    status: { cols: ['FINAL_CLAIM_STATUS'], map: { 'Settled': ING_SETTLED, 'Outstanding': ING_PROCESS } }
+  },
+  icici: {
+    label: 'ICICI Lombard',
+    cols: {
+      EMP_CODE: ['employee_member_id'], SI: ['sum_insured'], Rltn: ['relation_group', 'relation'], Claims: ['type_of_claim'],
+      ICD: ['ICD'], ICDCODE: ['icd_id_l3'], ICDTEXT: ['diagnosis'], HSP: ['hospital_name'],
+      Claimed: ['claimed_amount'], Total: ['claim_r_os_amt'], Denied: ['rejected_query_reason', 'rejected_query_desc'],
+      Name: ['insured_name'], ClaimID: ['claim_number'], Date: ['inward_date'], Age: ['age'], Gender: ['gender'],
+      Policy: ['policy_no'], PeriodFrom: ['policy_start_date'], PeriodTo: ['policy_end_date']
+    },
+    status: { cols: ['updated_status'], map: { 'Claim Settled': ING_SETTLED, 'Repudiated': ING_DENIED } },
+    opd: { col: 'ipd_opd', equals: ['opd'] },
+    pregCols: ['diagnosis']
+  },
+  md1: {
+    label: 'MD India',
+    cols: {
+      EMP_CODE: ['Employee ID'], SI: ['Sum Insured SI Base'], Rltn: ['Relation'], Claims: ['Claims'],
+      ICD: ['Disease Category'], ICDCODE: ['ICD Code'], HSP: ['Hospital Name'], Claimed: ['Lodge Amount'],
+      Total: ['Liability Amount'], Denied: ['CRS Reason', 'CL REMARKS'], Name: ['Insured Person Name'],
+      ClaimID: ['Claim No'], Date: ['First Intimation Date'], Age: ['Age'], Gender: ['Sex'], Policy: ['Policy No'],
+      PeriodFrom: ['Policy Start Date'], PeriodTo: ['Policy End Date']
+    },
+    status: { cols: ['Claim Status'], map: { 'PAID': ING_SETTLED, 'REJECTED': ING_DENIED, 'OUTSTANDING': ING_PROCESS } }
+  },
+  md2: {
+    label: 'MD India (4-sheet report)',
+    common: {
+      EMP_CODE: ['EmpCode'], SI: ['SumIns'], Rltn: ['Relation'], Claims: ['ActualLossType'],
+      ICD: ['DiseaseCategory'], Name: ['IPName', 'IP_NAME'], Age: ['Age'], Gender: ['Sex'],
+      Policy: ['Pol_no', 'POL_NO'], Date: ['LodgeDate'], HSP: ['HospitlName', 'HOSP_NAME'],
+      ClaimID: ['CCN'], PeriodFrom: ['PolicyStartDate'], PeriodTo: ['PolicyEndDate']
+    },
+    sheetRules: [
+      { sheet: 'Claims Paid', fixedStatus: ING_SETTLED, cols: { ICDCODE: ['ICD'], Claimed: ['LodgeAmt'], Total: ['SettledAmt'] } },
+      { sheet: 'Claims Outstanding', fixedStatus: ING_PROCESS, cols: { ICDCODE: ['ICD_CODE'], Claimed: ['ActualLodgeamt'], Total: ['LiablityAmt'] } },
+      { sheet: 'Claims Repudiated', fixedStatus: ING_DENIED, noTotal: true, cols: { ICDCODE: ['ICD_CODE'], Claimed: ['CL_LOD_AMT'], Denied: ['CRS_REASONS', 'Remark'] } },
+      { sheet: 'Claims Closed', fixedStatus: ING_DENIED, noTotal: true, cols: { ICDCODE: ['ICD_CODE'], Claimed: ['CL_LOD_AMT'], Denied: ['CRS_REASONS', 'Remark'] } }
+    ]
+  },
+  safeway: {
+    label: 'Safeway',
+    cols: {
+      EMP_CODE: ['GroupSeries'], SI: ['SumInsured'], Rltn: ['RELATION'], Claims: ['ClaimType'],
+      ICD: ['disease_name'], ICDCODE: ['DiseaseCode'], HSP: ['HospitalName'], Claimed: ['ClaimedAmount'],
+      Total: ['ApprovedAmount'], Name: ['PatientName'], ClaimID: ['ClaimNo'], Date: ['IntimationDate'],
+      Age: ['Age'], Gender: ['Gender'], Policy: ['PolicyNo'], PeriodFrom: ['POLICYFROM'], PeriodTo: ['POLICYTO']
+    },
+    status: { cols: ['Status'], map: {
+      'NEFT/CHEQUE PREPARED': ING_SETTLED,
+      'Cashless Authorization Denied': ING_DENIED, 'RECOMMENDED TO INSURER FOR REPUDIATION OR NO-CLAIM': ING_DENIED,
+      'Query Raised on Claim Bills (1)': ING_PROCESS, 'Query Raised on Claim Bills (2)': ING_PROCESS,
+      'Query Raised on Claim Bills (3)': ING_PROCESS, 'Cashless Authorization Authorized': ING_PROCESS,
+      'Claim bills under Audit': ING_PROCESS, 'MEDICALLY APPROVED': ING_PROCESS,
+      'Claim Recommended for Approval & Payment': ING_PROCESS } },
+    deniedFromStatus: {
+      'Cashless Authorization Denied': 'Cashless authorization denied',
+      'RECOMMENDED TO INSURER FOR REPUDIATION OR NO-CLAIM': 'Recommended to insurer for repudiation or no-claim'
+    }
   }
 };
 
 // ---- small helpers ---------------------------------------------------------
 
-function ingNorm_(v) { return String(v === null || v === undefined ? '' : v).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+function ingNorm_(v) { return String(v === null || v === undefined ? '' : v).toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, ''); }
 
 function ingKey_(v) { return String(v === null || v === undefined ? '' : v).toLowerCase().replace(/\s+/g, ' ').trim(); }
 
@@ -238,12 +364,15 @@ function ingGender_(v) {
   return 'Other';
 }
 
-function ingClaimType_(v) {
+function ingClaimType_(v, typeMap) {
   const s = ingKey_(v);
   if (!s) return '';
-  if (s.indexOf('cashless') >= 0) return 'Cashless';
-  if (s.indexOf('reimb') >= 0) return 'Reimbursement';
-  if (s.indexOf('opd') >= 0 || s.indexOf('outpatient') >= 0) return 'OPD';
+  if (typeMap && typeMap[s]) return typeMap[s];
+  const c = s.replace(/[^a-z]/g, '');
+  if (/^non(cashless|cash)/.test(c)) return 'Reimbursement';
+  if (c.indexOf('cashless') >= 0) return 'Cashless';
+  if (c.indexOf('reimb') >= 0) return 'Reimbursement';
+  if (c.indexOf('opd') >= 0 || c.indexOf('outpatient') >= 0) return 'OPD';
   return '';
 }
 
@@ -284,6 +413,63 @@ function ingBaseDictionary_() {
   return d;
 }
 
+// ---- ICD resolution --------------------------------------------------------
+
+const ING_CH_PREG = 'Pregnancy, childbirth and the puerperium';
+
+// raw group name -> standard disease. Exact (dictionary) or a truncated chapter name
+function ingDictLookup_(raw, dict) {
+  const k = ingNorm_(raw);
+  if (!k) return '';
+  if (dict[k]) return dict[k];
+  if (k.length >= 12) {
+    let hit = '', n = 0;
+    ING_CHAPTERS.forEach(c => { if (ingNorm_(c).indexOf(k) === 0) { hit = c; n++; } });
+    if (n === 1) return hit;
+  }
+  return '';
+}
+
+// pregnancy claims become Normal Delivery or Cesarean when the text mentions a delivery
+function ingRefinePregnancy_(std, codeText, texts) {
+  if (std !== ING_CH_PREG) return std;
+  const c = ingText_(codeText).toUpperCase().replace(/\s+/g, '');
+  if (/^O8[0-3]/.test(c)) return c.indexOf('O82') === 0 ? 'Cesarean' : 'Normal Delivery';
+  const t = texts.join(' ').toLowerCase();
+  const delivery = /deliver/.test(t), caesar = /cesarean|caesarean|lscs|c-section|c section/.test(t);
+  if (caesar) return 'Cesarean';
+  if (!delivery) return std;
+  if (/uncomplicated|vacuum|vaginal|normal|spontaneous/.test(t)) return 'Normal Delivery';
+  return 'Cesarean';
+}
+
+// returns { std, review: raw value or '', none: true when nothing was given }
+function ingResolveIcd_(raw, codeRaw, textRaw, dict, pregTexts) {
+  const rawT = ingText_(raw), codeT = ingText_(codeRaw);
+  let std = '';
+  if (rawT && rawT !== '-') std = ingDictLookup_(rawT, dict);
+  if (!std && codeT) std = ingChapterFromCode_(codeT);
+  if (!std) {
+    const textT = ingText_(textRaw);
+    if (rawT && rawT !== '-') return { std: ING_TO_REVIEW, review: rawT, none: false };
+    if (textT) return { std: ING_TO_REVIEW, review: textT, none: false };
+    return { std: ING_OTHERS, review: '', none: true };
+  }
+  return { std: ingRefinePregnancy_(std, codeT, pregTexts || []), review: '', none: false };
+}
+
+// long free text on one line (Care denied reasons carry line breaks and .1$ separators)
+function ingOneLine_(parts) {
+  const out = [];
+  parts.forEach(p => {
+    let t = String(p || '').replace(/\\+/g, ' ').replace(/\.?1\$/g, '; ').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').replace(/(;\s*)+/g, '; ').trim().replace(/^;\s*|;\s*$/g, '');
+    t = t.split(';').map(x => x.trim()).filter(x => x && !/^\d+$/.test(x)).join('; ');
+    if (t && out.every(o => o.indexOf(t) < 0 && t.indexOf(o) < 0)) out.push(t);
+  });
+  const j = out.join(' | ');
+  return j.length > 300 ? j.slice(0, 297) + '...' : j;
+}
+
 // ---- detection -------------------------------------------------------------
 
 // header list + column list -> index of the first matching header, or -1
@@ -295,37 +481,67 @@ function ingFindCol_(headerNorms, names) {
   return -1;
 }
 
-const ING_REQUIRED = ['EMP_CODE', 'Claimed', 'Total', 'Policy'];
-
-function ingResolveColumns_(src, headers) {
-  const hn = headers.map(ingNorm_);
-  const idx = {};
-  let found = 0, total = 0;
-  Object.keys(src.cols).forEach(k => {
-    total++;
-    idx[k] = ingFindCol_(hn, src.cols[k]);
-    if (idx[k] >= 0) found++;
-  });
-  idx._status = ingFindCol_(hn, src.status.cols);
-  idx._all = hn;
-  return { idx: idx, found: found + (idx._status >= 0 ? 1 : 0), total: total + 1 };
+// definition used for one sheet: normal sources use the source itself; sheet rules merge common + own columns
+function ingDefs_(srcKey, table, opts) {
+  const src = ING_SOURCES[srcKey];
+  const withTotalChoice = (cols) => {
+    if (src.totalAlt && opts && opts.totalColumn && src.totalAlt[opts.totalColumn]) {
+      return Object.assign({}, cols, { Total: src.totalAlt[opts.totalColumn] });
+    }
+    return cols;
+  };
+  if (src.sheetRules) {
+    const rule = src.sheetRules.filter(r => ingNorm_(r.sheet) === ingNorm_(table.name))[0];
+    if (!rule) return null;
+    return { cols: Object.assign({}, src.common, rule.cols), fixedStatus: rule.fixedStatus, noTotal: !!rule.noTotal, status: null, label: rule.sheet };
+  }
+  return { cols: withTotalChoice(src.cols), fixedStatus: '', noTotal: false, status: src.status, label: table.name };
 }
 
-// picks the table (sheet) and source that match the headers
-function ingDetect_(tables, forceKey) {
+function ingResolve_(def, headers) {
+  const hn = headers.map(ingNorm_);
+  const idx = {}, all = {};
+  let found = 0;
+  Object.keys(def.cols).forEach(k => {
+    all[k] = [];
+    (def.cols[k] || []).forEach(n => { const ix = hn.indexOf(ingNorm_(n)); if (ix >= 0 && all[k].indexOf(ix) < 0) all[k].push(ix); });
+    idx[k] = all[k].length ? all[k][0] : -1;
+    if (idx[k] >= 0) found++;
+  });
+  let statusIdx = -1;
+  if (def.status) { statusIdx = ingFindCol_(hn, def.status.cols); if (statusIdx >= 0) found++; }
+  const required = ['EMP_CODE', 'Claimed', 'Policy'].concat(def.noTotal ? [] : ['Total']);
+  const ok = required.every(f => idx[f] >= 0) && (def.fixedStatus ? true : statusIdx >= 0);
+  return { idx: idx, all: all, hn: hn, statusIdx: statusIdx, found: found, ok: ok };
+}
+
+// returns { key, jobs: [{def, table, res}] } or { error }
+function ingDetect_(tables, forceKey, opts) {
   const keys = forceKey ? [forceKey] : Object.keys(ING_SOURCES);
   let best = null, ties = [];
-  tables.forEach(t => {
-    keys.forEach(k => {
-      const r = ingResolveColumns_(ING_SOURCES[k], t.headers);
-      const ok = ING_REQUIRED.every(f => r.idx[f] >= 0) && r.idx._status >= 0;
-      if (!ok) return;
-      if (!best || r.found > best.found) { best = { key: k, table: t, res: r, found: r.found }; ties = [k]; }
-      else if (r.found === best.found && k !== best.key) ties.push(k);
-    });
+  keys.forEach(k => {
+    const src = ING_SOURCES[k];
+    let jobs = [], score = 0;
+    if (src.sheetRules) {
+      tables.forEach(t => {
+        const def = ingDefs_(k, t, opts); if (!def) return;
+        const res = ingResolve_(def, t.headers);
+        if (res.ok) { jobs.push({ def: def, table: t, res: res }); score += res.found; }
+      });
+    } else {
+      let bt = null;
+      tables.forEach(t => {
+        const def = ingDefs_(k, t, opts); const res = ingResolve_(def, t.headers);
+        if (res.ok && (!bt || res.found > bt.res.found)) bt = { def: def, table: t, res: res };
+      });
+      if (bt) { jobs = [bt]; score = bt.res.found; }
+    }
+    if (!jobs.length) return;
+    if (!best || score > best.score) { best = { key: k, jobs: jobs, score: score }; ties = [k]; }
+    else if (score === best.score && k !== best.key) ties.push(k);
   });
   if (best && ties.length > 1) return { error: 'The file matches more than one source (' + ties.map(k => ING_SOURCES[k].label).join(', ') + '). Please choose the source manually.' };
-  return best ? { key: best.key, table: best.table, res: best.res } : { error: null };
+  return best ? { key: best.key, jobs: best.jobs } : { error: null };
 }
 
 function ingMissingForReport_(tables) {
@@ -335,127 +551,146 @@ function ingMissingForReport_(tables) {
     'If this is a new TPA, or the TPA changed its column names, the mapping needs updating.';
 }
 
-// ---- status ----------------------------------------------------------------
-
-function ingStatusMap_(src) {
+function ingStatusMap_(status) {
   const m = {};
-  Object.keys(src.status.map).forEach(k => { m[ingKey_(k)] = src.status.map[k]; });
+  Object.keys(status.map).forEach(k => { m[ingKey_(k)] = status.map[k]; });
   return m;
 }
 
 // ---- main standardiser -----------------------------------------------------
 // tables: [{ name, headers: [], rows: [[]] }]
-// opts: { dict: {normRaw: standard}, policyNumbers: [], source: 'digit' (optional) }
+// opts: { dict: {normRaw: standard}, policyNumbers: [], source: 'digit' (optional), totalColumn: 'settled'|'incurred' (FHPL) }
 function ingStandardise_(tables, opts) {
   opts = opts || {};
-  const det = ingDetect_(tables.filter(t => t.headers && t.headers.length), opts.source);
-  if (!det.key) return { ok: false, error: det.error || ingMissingForReport_(tables) };
+  const withHeaders = tables.filter(t => t.headers && t.headers.some(h => String(h).trim()));
+  if (!withHeaders.length) return { ok: false, error: 'The file is empty (no headers and no claims). Nothing was changed.' };
+  const det = ingDetect_(withHeaders, opts.source, opts);
+  if (!det.key) return { ok: false, error: det.error || ingMissingForReport_(withHeaders) };
 
-  const src = ING_SOURCES[det.key], idx = det.res.idx, rows = det.table.rows;
+  const src = ING_SOURCES[det.key];
   const dict = Object.assign(ingBaseDictionary_(), opts.dict || {});
-  const statusMap = ingStatusMap_(src);
   const warnings = [], infos = [];
   const unknownStatuses = {}, newDiseases = {};
-  const cnt = { blankEmp: 0, blankRel: 0, badDate: 0, incGtClaimed: 0, claimedZero: 0, deniedWithAmt: 0, noDisease: 0, noClaimType: 0 };
-  let deniedAmt = 0;
-
-  const cell = (row, key) => (idx[key] >= 0 ? row[idx[key]] : '');
-
+  const cnt = { blankEmp: 0, blankRel: 0, badDate: 0, incGtClaimed: 0, claimedZero: 0, deniedWithAmt: 0, noDisease: 0, noClaimType: 0, totalDiffers: 0 };
+  let deniedAmt = 0, inFile = 0;
   const out = [];
-  let inFile = 0;
-  rows.forEach((row, i) => {
-    if (!row || row.every(c => c === '' || c === null || c === undefined || String(c).trim() === '')) return;
-    inFile++;
-    const r = {};
-    ING_HEADERS.forEach(h => { r[h] = ''; });
+  const sheetsUsed = [];
 
-    r.EMP_CODE = ingCode_(cell(row, 'EMP_CODE'));
-    r.SI = ingNum_(cell(row, 'SI'));
-    r.Rltn = ingRelation_(cell(row, 'Rltn'));
-    r.HSP = ingText_(cell(row, 'HSP'));
-    r.Name = ingText_(cell(row, 'Name'));
-    r.ClaimID = ingCode_(cell(row, 'ClaimID'));
-    r.Age = (function () { const a = ingNum_(cell(row, 'Age')); return a > 0 && a < 120 ? a : ''; })();
-    r.Gender = ingGender_(cell(row, 'Gender'));
-    r['Policy Number'] = ingCode_(cell(row, 'Policy'));
-    r.Source = src.label;
-    r['Source Row'] = i + 2;
+  det.jobs.forEach(job => {
+    const def = job.def, res = job.res, idx = res.idx, all = res.all;
+    sheetsUsed.push(job.table.name);
+    const statusMap = def.status ? ingStatusMap_(def.status) : null;
 
-    // dates
-    const dt = ingDate_(cell(row, 'Date'));
-    r['Claim Received Date'] = dt || '';
-    if (!dt) cnt.badDate++;
-    if (src.cols.PeriodFrom && idx.PeriodFrom >= 0 && idx.PeriodTo >= 0) {
-      const a = ingDate_(cell(row, 'PeriodFrom')), b = ingDate_(cell(row, 'PeriodTo'));
-      if (a && b) r['Policy Period'] = ingDateText_(a) + ' - ' + ingDateText_(b);
-    }
-
-    // status
-    const rawStatus = ingText_(row[idx._status]);
-    r['Claim Status Raw'] = rawStatus;
-    let cat = statusMap[ingKey_(rawStatus)];
-    if (!cat) {
-      cat = ING_PROCESS;
-      const k = rawStatus || '(blank)';
-      unknownStatuses[k] = (unknownStatuses[k] || 0) + 1;
-    }
-    r.Category = cat;
-
-    // amounts: paid / outstanding follow the category
-    const claimed = ingNum_(cell(row, 'Claimed'));
-    const total = ingNum_(cell(row, 'Total'));
-    r.Claimed_Amount = claimed;
-    if (cat === ING_SETTLED) { r.Paid = total; r.OS = 0; r.Total_amount = total; }
-    else if (cat === ING_PROCESS) { r.Paid = 0; r.OS = total; r.Total_amount = total; }
-    else { r.Paid = 0; r.OS = 0; r.Total_amount = 0; if (total > 0) { cnt.deniedWithAmt++; deniedAmt += total; } }
-    if (total > claimed && claimed > 0) cnt.incGtClaimed++;
-    if (claimed === 0) cnt.claimedZero++;
-
-    // claim type (OPD is a claim type and a disease)
-    let ct = ingClaimType_(cell(row, 'Claims'));
-    let isOpd = false;
-    if (src.opd) {
-      if (src.opd.col) {
-        const ix = ingFindCol_(idx._all, [src.opd.col]);
-        if (ix >= 0 && src.opd.equals.indexOf(ingKey_(row[ix])) >= 0) isOpd = true;
+    // first non-blank value among the listed columns for a field (raw value kept)
+    const pick = (row, key) => {
+      const list = all[key] || [];
+      for (let i = 0; i < list.length; i++) {
+        const v = row[list[i]];
+        if (v === null || v === undefined) continue;
+        if (v instanceof Date || typeof v === 'number') return v;
+        if (ingText_(v) !== '') return v;
       }
-      if (src.opd.hospitalEquals && src.opd.hospitalEquals.indexOf(ingKey_(r.HSP)) >= 0) isOpd = true;
-    }
-    if (isOpd) ct = 'OPD';
-    if (!ct) cnt.noClaimType++;
-    r.Claims = ct;
+      return '';
+    };
+    const colVal = (row, headerName) => { const ix = res.hn.indexOf(ingNorm_(headerName)); return ix >= 0 ? row[ix] : ''; };
 
-    // disease
-    if (isOpd) r.ICD = 'OPD';
-    else {
-      const raw = ingText_(cell(row, 'ICD'));
-      let std = '';
-      const nk = ingNorm_(raw);
-      if (raw && raw !== '-' && dict[nk]) std = dict[nk];
-      if (!std) {
-        const fromCode = ingChapterFromCode_(cell(row, 'ICDCODE'));
-        if (fromCode) std = fromCode;
+    job.table.rows.forEach((row, i) => {
+      if (!row || row.every(c => c === '' || c === null || c === undefined || String(c).trim() === '')) return;
+      inFile++;
+      const r = {};
+      ING_HEADERS.forEach(h => { r[h] = ''; });
+
+      r.EMP_CODE = ingCode_(pick(row, 'EMP_CODE'));
+      r.SI = ingNum_(pick(row, 'SI'));
+      r.Rltn = ingRelation_(pick(row, 'Rltn'));
+      r.HSP = ingText_(pick(row, 'HSP'));
+      r.Name = ingText_(pick(row, 'Name'));
+      r.ClaimID = ingCode_(pick(row, 'ClaimID'));
+      const ageRaw = ingText_(pick(row, 'Age'));
+      r.Age = (function () { if (ageRaw === '') return ''; const a = ingNum_(ageRaw); return a >= 0 && a < 120 ? a : ''; })();
+      r.Gender = ingGender_(pick(row, 'Gender'));
+      r['Policy Number'] = ingCode_(pick(row, 'Policy'));
+      r.Source = src.label;
+      r['Source Row'] = i + 2;
+
+      const dt = ingDate_(pick(row, 'Date'));
+      r['Claim Received Date'] = dt || '';
+      if (!dt) cnt.badDate++;
+      if (def.cols.PeriodFrom && idx.PeriodFrom >= 0 && idx.PeriodTo >= 0) {
+        const pf = ingDate_(pick(row, 'PeriodFrom')), pt = ingDate_(pick(row, 'PeriodTo'));
+        if (pf && pt) r['Policy Period'] = ingDateText_(pf) + ' - ' + ingDateText_(pt);
       }
-      if (!std) {
-        if (raw && raw !== '-') { std = ING_TO_REVIEW; newDiseases[raw] = (newDiseases[raw] || 0) + 1; }
-        else { std = ING_OTHERS; cnt.noDisease++; }
+
+      // status (from the status column, or fixed by the sheet name)
+      let rawStatus, cat;
+      if (def.fixedStatus) { cat = def.fixedStatus; rawStatus = def.label; }
+      else {
+        rawStatus = ingText_(row[res.statusIdx]);
+        cat = statusMap[ingKey_(rawStatus)];
+        if (!cat) {
+          cat = ING_PROCESS;
+          const k = rawStatus || '(blank)';
+          unknownStatuses[k] = (unknownStatuses[k] || 0) + 1;
+        }
       }
-      r.ICD = std;
-    }
+      r['Claim Status Raw'] = rawStatus;
+      r.Category = cat;
 
-    // denied reason only for denied rows
-    if (cat === ING_DENIED) {
-      const parts = [];
-      (src.cols.Denied || []).forEach(n => {
-        const ix = ingFindCol_(idx._all, [n]);
-        if (ix >= 0) { const t = ingText_(row[ix]); if (t && parts.indexOf(t) < 0) parts.push(t); }
-      });
-      r['Denied Reason'] = parts.join(' | ');
-    }
+      // amounts: paid / outstanding follow the category
+      const claimed = ingNum_(pick(row, 'Claimed'));
+      const total = def.noTotal ? 0 : ingNum_(pick(row, 'Total'));
+      r.Claimed_Amount = claimed;
+      if (cat === ING_SETTLED) { r.Paid = total; r.OS = 0; r.Total_amount = total; }
+      else if (cat === ING_PROCESS) { r.Paid = 0; r.OS = total; r.Total_amount = total; }
+      else { r.Paid = 0; r.OS = 0; r.Total_amount = 0; if (total > 0) { cnt.deniedWithAmt++; deniedAmt += total; } }
+      if (total > claimed && claimed > 0) cnt.incGtClaimed++;
+      if (claimed === 0) cnt.claimedZero++;
+      if (src.totalAlt) {
+        const sv = ingNum_(colVal(row, src.totalAlt.settled[0])), iv = ingNum_(colVal(row, src.totalAlt.incurred[0]));
+        if (sv !== iv) cnt.totalDiffers++;
+      }
 
-    if (!r.EMP_CODE) cnt.blankEmp++;
-    if (!ingText_(cell(row, 'Rltn'))) cnt.blankRel++;
-    out.push(r);
+      // claim type (OPD is a claim type and a disease)
+      let ct = ingClaimType_(pick(row, 'Claims'), src.typeMap);
+      let isOpd = false;
+      if (src.opd) {
+        const checks = [];
+        if (src.opd.col) checks.push({ col: src.opd.col, equals: src.opd.equals });
+        (src.opd.extra || []).forEach(x => checks.push(x));
+        checks.forEach(ch => { if (ch.equals.indexOf(ingKey_(colVal(row, ch.col))) >= 0) isOpd = true; });
+        if (src.opd.hospitalEquals && src.opd.hospitalEquals.indexOf(ingKey_(r.HSP)) >= 0) isOpd = true;
+      }
+      if (isOpd) ct = 'OPD';
+      if (!ct) cnt.noClaimType++;
+      r.Claims = ct;
+
+      // disease
+      if (isOpd) r.ICD = 'OPD';
+      else {
+        const pregTexts = (src.pregCols || []).map(n => String(colVal(row, n) || ''));
+        const ic = ingResolveIcd_(pick(row, 'ICD'), pick(row, 'ICDCODE'), pick(row, 'ICDTEXT'), dict, pregTexts);
+        r.ICD = ic.std;
+        if (ic.review) newDiseases[ic.review] = (newDiseases[ic.review] || 0) + 1;
+        if (ic.none) cnt.noDisease++;
+      }
+
+      // denied reason only for denied rows
+      if (cat === ING_DENIED) {
+        if (src.deniedFromStatus && src.deniedFromStatus[rawStatus]) r['Denied Reason'] = src.deniedFromStatus[rawStatus];
+        else {
+          const parts = [];
+          (def.cols.Denied || []).forEach(n => {
+            const ix = res.hn.indexOf(ingNorm_(n));
+            if (ix >= 0) { const t = ingText_(row[ix]); if (t && parts.indexOf(t) < 0) parts.push(t); }
+          });
+          r['Denied Reason'] = src.deniedOneLine ? ingOneLine_(parts) : parts.join(' | ');
+        }
+      }
+
+      if (!r.EMP_CODE) cnt.blankEmp++;
+      if (!ingText_(pick(row, 'Rltn'))) cnt.blankRel++;
+      out.push(r);
+    });
   });
 
   // exact duplicates: every standardised column the same (the source row number is ignored)
@@ -501,7 +736,8 @@ function ingStandardise_(tables, opts) {
   if (cnt.badDate) warnings.push(cnt.badDate + ' row(s) have a blank or unreadable claim date.');
   if (cnt.noClaimType) warnings.push(cnt.noClaimType + ' row(s) have an unrecognised claim type.');
   if (cnt.incGtClaimed) warnings.push(cnt.incGtClaimed + ' row(s) have an incurred amount greater than the claimed amount (kept as given).');
-  if (src.notes && src.notes.zeroClaimedWarn && cnt.claimedZero) warnings.push(cnt.claimedZero + ' row(s) have a claimed amount of 0 (kept).');
+  if (src.zeroClaimedWarn && cnt.claimedZero) warnings.push(cnt.claimedZero + ' row(s) have a claimed amount of 0 (kept).');
+  if (cnt.totalDiffers) warnings.push('Settled amount and Incurred Amount differ on ' + cnt.totalDiffers + ' row(s). ' + (opts.totalColumn === 'settled' ? 'Settled amount' : 'Incurred Amount') + ' was used.');
   if (unknownPolicies.length && !errors.length) warnings.push('Policy number(s) in the file that are not among the client\'s policies: ' + unknownPolicies.join(', ') + '.');
   if (cnt.deniedWithAmt) infos.push(cnt.deniedWithAmt + ' denied row(s) had an incurred amount of Rs ' + ingInr_(deniedAmt) + ' in the file; counted as zero.');
   if (dupRemoved) infos.push(dupRemoved + ' exact duplicate row(s) removed.');
@@ -509,12 +745,12 @@ function ingStandardise_(tables, opts) {
   return {
     ok: errors.length === 0,
     error: errors.join(' '),
-    source: det.key, label: src.label, sheet: det.table.name,
+    source: det.key, label: src.label, sheet: sheetsUsed.join(', '),
     rows: kept, headers: ING_HEADERS.slice(),
     report: {
-      source: src.label, sheet: det.table.name, rowsInFile: inFile, duplicatesRemoved: dupRemoved,
+      source: src.label, sheet: sheetsUsed.join(', '), rowsInFile: inFile, duplicatesRemoved: dupRemoved,
       rowsLoaded: kept.length, byCategory: by,
-      totals: { claimed: by[ING_SETTLED].claimed + by[ING_PROCESS].claimed + by[ING_DENIED].claimed,
+      totals: { claimed: Math.round((by[ING_SETTLED].claimed + by[ING_PROCESS].claimed + by[ING_DENIED].claimed) * 100) / 100,
                 paid: by[ING_SETTLED].paid, os: by[ING_PROCESS].os },
       warnings: warnings, infos: infos, unknownStatuses: unknownStatuses, newDiseases: newDiseases,
       policies: filePolicies, unknownPolicies: unknownPolicies
@@ -667,7 +903,7 @@ function ingAlert_(subject, body) {
 function ingestParseForUpload_(fileContent, fileName, opts) {
   const tables = ingReadTables_(fileContent, fileName);
   if (!tables.length) throw new Error('The file has no readable data.');
-  const res = ingStandardise_(tables, { dict: ingLoadDict_(), policyNumbers: (opts && opts.policyNumbers) || [], source: (opts && opts.source) || '' });
+  const res = ingStandardise_(tables, { dict: ingLoadDict_(), policyNumbers: (opts && opts.policyNumbers) || [], source: (opts && opts.source) || '', totalColumn: (opts && opts.totalColumn) || '' });
   if (!res.ok) throw new Error(res.error);
   ingSaveNewDiseases_(res.report.newDiseases, res.label);
   return { data: res.rows, columnMapping: autoMapColumns(res.headers), report: res.report, headers: res.headers };
@@ -677,5 +913,5 @@ function ingestParseForUpload_(fileContent, fileName, opts) {
 function ingSetupDictionary() { ingDictSheet_(); return 'ICD Standard Map is ready'; }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { ING_HEADERS, ING_SOURCES, ingStandardise_, ingDate_, ingNum_, ingRelation_, ingChapterFromCode_, ingDetect_, ingBaseDictionary_ };
+  module.exports = { ING_HEADERS, ING_SOURCES, ingStandardise_, ingDate_, ingNum_, ingRelation_, ingChapterFromCode_, ingDetect_, ingBaseDictionary_, ingClaimType_, ingOneLine_ };
 }

@@ -424,7 +424,8 @@ function uploadFile(data) {
         // Raw TPA / insurer file: detect the source and convert to the standard template
         const ing = ingestParseForUpload_(fileContent, fileName, {
           policyNumbers: (policies || []).map(p => String(p.policyNumber || '').trim()).filter(Boolean),
-          source: data.tpaSource || ''
+          source: data.tpaSource || '',
+          totalColumn: data.totalColumn || ''
         });
         parsedData = { data: ing.data, columnMapping: ing.columnMapping };
         ingestReport = ing.report;
