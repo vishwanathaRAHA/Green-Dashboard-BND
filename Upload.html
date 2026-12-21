@@ -159,8 +159,16 @@
                 <h4>Drag & Drop your Excel file here</h4>
                 <p class="text-muted mb-3">or click to browse</p>
                 <p class="text-muted small"><i class="fas fa-check-circle text-success me-1"></i>Supports: .xlsx, .xls (Max: 10MB)</p>
-                <input type="file" id="fileInput" class="d-none" accept=".xlsx,.xls" onchange="handleFileSelect()">
+                <input type="file" id="fileInput" class="d-none" accept=".xlsx,.xls,.csv" onchange="handleFileSelect()">
             </div>
+        </div>
+
+        <div class="form-check mb-4" id="rawTpaWrap">
+            <input class="form-check-input" type="checkbox" id="rawTpa">
+            <label class="form-check-label" for="rawTpa">
+                <strong>This is a raw TPA / insurer file</strong> - convert it to the standard format automatically
+                <span class="text-muted small d-block">Supported now: Go Digit, Niva Bupa, SBI General, Medi Assist (.xlsx, .xls or .csv). The upload replaces this client's claims after saving a backup.</span>
+            </label>
         </div>
 
         <div class="file-preview" id="filePreview">
@@ -821,7 +829,8 @@
         function handleFile(file) {
             if (!file) return;
             const fileExt = '.' + file.name.split('.').pop().toLowerCase();
-            if (!['.xlsx', '.xls'].includes(fileExt)) { showError('Please upload an Excel file (.xlsx or .xls)'); return; }
+            const rawMode = document.getElementById('rawTpa') && document.getElementById('rawTpa').checked;
+            if (!['.xlsx', '.xls'].concat(rawMode ? ['.csv'] : []).includes(fileExt)) { showError(rawMode ? 'Please upload an Excel or CSV file (.xlsx, .xls or .csv)' : 'Please upload an Excel file (.xlsx or .xls)'); return; }
             if (file.size > 10 * 1024 * 1024) { showError('File too large. Maximum: 10MB'); return; }
             selectedFile = file;
             selectedFileBase64 = null;
@@ -945,6 +954,7 @@
                     fileName: fName || '',
                     fileContent: base64Content || '',
                     hasClaims: hasClaims,
+                    rawTpa: !!(document.getElementById('rawTpa') && document.getElementById('rawTpa').checked),
                     generationDate: generationDate,
                     clientName: clientName,
                     ageDataAvailable: ageDataAvailable,
@@ -1022,6 +1032,8 @@
                 cw.forEach(t => { const li = document.createElement('li'); li.textContent = t; cwBox.querySelector('ul').appendChild(li); });
             } else cwBox.style.display = 'none';
 
+            showIngestReport(response.ingestReport);
+
             if (response.shareUrl) {
                 shareLink.value = response.shareUrl;
                 openDashboardBtn.href = response.shareUrl;
@@ -1033,6 +1045,28 @@
             }
         }
         
+        function fmtInr(n) { return 'Rs ' + Math.round(n || 0).toLocaleString('en-IN'); }
+        function showIngestReport(rep) {
+            let box = document.getElementById('ingestReportBox');
+            if (!rep) { if (box) box.style.display = 'none'; return; }
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'ingestReportBox';
+                box.className = 'alert alert-info mt-3';
+                unknownPolicyAlert.parentNode.insertBefore(box, unknownPolicyAlert);
+            }
+            box.style.display = 'block';
+            box.textContent = '';
+            const add = (tag, text, parent) => { const el = document.createElement(tag); el.textContent = text; (parent || box).appendChild(el); return el; };
+            add('strong', 'Load report - ' + rep.source);
+            const c = rep.byCategory || {};
+            const ul = document.createElement('ul'); ul.className = 'mb-0 mt-1'; box.appendChild(ul);
+            add('li', rep.rowsInFile + ' rows in the file, ' + rep.duplicatesRemoved + ' exact duplicate(s) removed, ' + rep.rowsLoaded + ' claims loaded.', ul);
+            add('li', 'Settled ' + ((c.Settled || {}).rows || 0) + ' (paid ' + fmtInr((rep.totals || {}).paid) + '), In Process ' + ((c['In Process'] || {}).rows || 0) + ' (outstanding ' + fmtInr((rep.totals || {}).os) + '), Denied ' + ((c.Denied || {}).rows || 0) + '. Total claimed ' + fmtInr((rep.totals || {}).claimed) + '.', ul);
+            (rep.warnings || []).forEach(t => add('li', 'Warning: ' + t, ul));
+            (rep.infos || []).forEach(t => add('li', t, ul));
+        }
+
         function handleUploadError(error) {
             uploadInProgress = false;
             btnText.style.display = 'inline';

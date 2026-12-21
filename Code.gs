@@ -395,6 +395,8 @@ function uploadFile(data) {
     const ageDataAvailable = !!data.ageDataAvailable;
 
     const policies = data.policies || null;
+    const rawTpa = !!data.rawTpa;
+    let ingestReport = null;
 
     console.log('Client ID:', clientIdInput);
     console.log('Client Name:', clientName);
@@ -418,8 +420,18 @@ function uploadFile(data) {
         throw new Error(`File too large (${fileSizeMB.toFixed(1)}MB). Maximum: ${MAX_FILE_SIZE_MB}MB`);
       }
 
-      parsedData = parseExcelFile(fileContent, fileName);
-      console.log('Excel parsed:', parsedData.data.length, 'rows');
+      if (rawTpa) {
+        // Raw TPA / insurer file: detect the source and convert to the standard template
+        const ing = ingestParseForUpload_(fileContent, fileName, {
+          policyNumbers: (policies || []).map(p => String(p.policyNumber || '').trim()).filter(Boolean),
+          source: data.tpaSource || ''
+        });
+        parsedData = { data: ing.data, columnMapping: ing.columnMapping };
+        ingestReport = ing.report;
+      } else {
+        parsedData = parseExcelFile(fileContent, fileName);
+      }
+      console.log('Claims parsed:', parsedData.data.length, 'rows');
 
       if (parsedData.data.length === 0) {
         throw new Error('No valid data found in Excel file');
@@ -579,12 +591,24 @@ function uploadFile(data) {
       uniqueICDs: uniqueICDs,
       policies: processedPolicies,
       ageDataAvailable: ageDataAvailable,
-      unknownPolicies: unknownPolicies
+      unknownPolicies: unknownPolicies,
+      fastWrite: rawTpa
     };
 
     let sheetId;
+    let ingestBackup = '';
     if (existingSheetId) {
-      sheetId = updateClientGoogleSheet(finalClientId, dashboardData);
+      let lock = null;
+      if (rawTpa) {
+        lock = LockService.getScriptLock();
+        if (!lock.tryLock(30000)) throw new Error('Another upload is running right now. Please try again in a minute.');
+        try { ingestBackup = ingBackupClaims_(SpreadsheetApp.openById(existingSheetId)); } catch (be) {}
+      }
+      try {
+        sheetId = updateClientGoogleSheet(finalClientId, dashboardData);
+      } finally {
+        if (lock) { try { lock.releaseLock(); } catch (le) {} }
+      }
       console.log('Updated existing Google Sheet:', sheetId);
     } else {
       sheetId = createClientGoogleSheet(finalClientId, dashboardData);
@@ -609,8 +633,13 @@ function uploadFile(data) {
       censusWarnings.push('Census / Summary tab: ' + summaryError.message);
     }
 
+    if (rawTpa && ingestReport) {
+      try { ingWriteLog_(SpreadsheetApp.openById(sheetId), fileName, ingestReport, ingestBackup); } catch (le) {}
+    }
+
     const response = {
       success: true,
+      ingestReport: ingestReport,
       clientId: finalClientId,
       clientName: clientName || finalClientId,
       shareUrl: shareUrl,
@@ -643,6 +672,11 @@ function uploadFile(data) {
 
   } catch (error) {
     console.error('Upload error:', error);
+    if (data && data.rawTpa) {
+      ingAlert_('Claims file load failed - ' + (data.clientName || data.clientId || 'new client'),
+        'Client: ' + (data.clientName || data.clientId || '(new)') + '\nFile: ' + (data.fileName || '') +
+        '\nUser: ' + getCurrentUserEmail_() + '\nTime: ' + new Date() + '\n\nError: ' + error.message);
+    }
     return {
       success: false,
       error: error.toString(),
@@ -2449,10 +2483,14 @@ function createClientGoogleSheet(clientId, data) {
 
     if (data.data && data.data.length > 0) {
       const headers = Object.keys(data.data[0]);
-      claimsSheet.appendRow(headers);
-      data.data.forEach(row => {
-        claimsSheet.appendRow(headers.map(h => row[h] !== undefined ? row[h] : ''));
-      });
+      if (data.fastWrite) {
+        writeClaimsFast_(claimsSheet, headers, data.data);
+      } else {
+        claimsSheet.appendRow(headers);
+        data.data.forEach(row => {
+          claimsSheet.appendRow(headers.map(h => row[h] !== undefined ? row[h] : ''));
+        });
+      }
     } else {
       claimsSheet.appendRow([
         'Claim ID', 'EMP_CODE', 'Name', 'Claims', 'Category', 'ICD', 'Diagnosis',
@@ -2489,6 +2527,18 @@ function createClientGoogleSheet(clientId, data) {
   } catch (error) {
     throw new Error('Failed to create Google Sheet: ' + error.message);
   }
+}
+
+// Writes the header row and all claim rows in one go (used for standardised TPA files).
+// The header row is always rewritten so the columns line up with the data.
+function writeClaimsFast_(sheet, headers, rows) {
+  const lc = sheet.getLastColumn();
+  if (lc > 0) sheet.getRange(1, 1, 1, Math.max(lc, headers.length)).clearContent();
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  const values = rows.map(row => headers.map(h => row[h] !== undefined ? row[h] : ''));
+  if (values.length) sheet.getRange(2, 1, values.length, headers.length).setValues(values);
+  const di = headers.indexOf('Claim Received Date');
+  if (di >= 0 && values.length) sheet.getRange(2, di + 1, values.length, 1).setNumberFormat('dd/mm/yyyy');
 }
 
 // ============ UPDATE GOOGLE SHEET ============
@@ -2537,11 +2587,15 @@ function updateClientGoogleSheet(clientId, data) {
       if (lastRow > 1) claimsSheet.deleteRows(2, lastRow - 1);
       if (data.data && data.data.length > 0) {
         const headers = Object.keys(data.data[0]);
-        const existingHeaders = claimsSheet.getRange(1, 1, 1, claimsSheet.getLastColumn()).getValues()[0];
-        if (existingHeaders.length === 0 || !existingHeaders[0]) claimsSheet.appendRow(headers);
-        data.data.forEach(row => {
-          claimsSheet.appendRow(headers.map(h => row[h] !== undefined ? row[h] : ''));
-        });
+        if (data.fastWrite) {
+          writeClaimsFast_(claimsSheet, headers, data.data);
+        } else {
+          const existingHeaders = claimsSheet.getRange(1, 1, 1, claimsSheet.getLastColumn()).getValues()[0];
+          if (existingHeaders.length === 0 || !existingHeaders[0]) claimsSheet.appendRow(headers);
+          data.data.forEach(row => {
+            claimsSheet.appendRow(headers.map(h => row[h] !== undefined ? row[h] : ''));
+          });
+        }
       }
     }
 
